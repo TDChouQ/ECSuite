@@ -2,6 +2,11 @@
 
 把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT。
 
+- **使用教程**：[docs/tutorial.md](docs/tutorial.md)
+- **下载 exe**：[Releases](https://github.com/TDChouQ/ECSuite/releases)
+
+> **使用 DRT 功能发表结果时必须引用文献。** 本程序的 DRT 计算代码来自开源软件 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)（F. Ciucci 课题组，MIT 许可），ECSuite 只是加了批处理和界面。要引用的文献见[引用](#引用)。
+
 ## 功能
 
 | 页面 | 作用 |
@@ -106,6 +111,16 @@ python -m pytest tests
 
 默认参数：Gaussian 离散、Combined Re-Im Data、1st order 导数、λ = 1e-3（custom）、FWHM 系数 0.5。电感处理的默认值是 1（Fitting with Inductance），取值含义与 pyDRTtools 原版界面一致：0 = Fitting w/o Inductance，1 = Fitting with Inductance，2 = Discard Inductive Data。
 
-## 致谢与许可
+## 引用
 
-`pyDRTtools/` 目录来自 ciuccislab 的 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)，按 MIT 许可使用，原版权声明见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)。使用 DRT 结果发表论文时，请引用 pyDRTtools 的相关文献。
+DRT 计算直接使用 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) 的代码，`pyDRTtools/` 目录是其原样拷贝（MIT 许可，版权声明见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)）。**使用 DRT 结果发表论文、报告或学位论文时，请按 pyDRTtools 的要求引用：**
+
+1. 只要用了 DRT，都要引用：
+
+   Wan, T. H., Saccoccio, M., Chen, C., & Ciucci, F. (2015). Influence of the discretization methods on the distribution of relaxation times deconvolution: implementing radial basis functions with DRTtools. *Electrochimica Acta*, 184, 483–499. https://doi.org/10.1016/j.electacta.2015.09.097
+
+2. “λ 选择方法”用了 `custom` 以外的选项（GCV、mGCV、rGCV、LC、kf、re-im）时，另外引用：
+
+   Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the regularization parameter in the distribution of relaxation times. *Journal of the Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
+
+完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite-this-work)为准。
