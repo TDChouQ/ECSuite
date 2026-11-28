@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""主窗口：左侧导航 + 右侧页面，浅色 / 深色主题切换。"""
+import os
+
+from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5.QtCore import Qt
+
+from .. import APP_TITLE, __version__, resource_path
+from . import theme
+from .widgets import NavButton, LinkHint, Msg
+from .workers import DrtLoader
+from .pages.cv_page import CVPage
+from .pages.diffusion_page import DiffusionPage
+from .pages.eis_page import EISPage
+from .pages.drt_page import DRTPage
+
+
+def make_settings():
+    """用户设置。环境变量 ECSUITE_SETTINGS 可指定一个 ini 文件（测试用）。"""
+    ini = os.environ.get("ECSUITE_SETTINGS")
+    if ini:
+        return QtCore.QSettings(ini, QtCore.QSettings.IniFormat)
+    return QtCore.QSettings("ECSuite", "ECSuite")
+
+
+def app_icon():
+    for name in ("app.ico", "app_44.png"):
+        p = resource_path(name)
+        if os.path.exists(p):
+            return QtGui.QIcon(p)
+    return QtGui.QIcon()
+
+
+class MainWindow(QtWidgets.QWidget):
+    PAGES = ("cv", "diffusion", "eis", "drt")
+
+    def __init__(self, settings=None):
+        super().__init__()
+        self.settings = settings or make_settings()
+        self.setObjectName("Root")
+        self.setWindowTitle(APP_TITLE)
+        self.setWindowIcon(app_icon())
+        self.setMinimumSize(980, 680)
+
+        root = QtWidgets.QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ---------------- 页面
+        self.drt_page = DRTPage(self.settings)
+        self.cv_page = CVPage(self.settings)
+        self.diff_page = DiffusionPage(self.settings)
+        self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin)
+        self.pages = dict(cv=self.cv_page, diffusion=self.diff_page, eis=self.eis_page, drt=self.drt_page)
+
+        # ---------------- 侧边栏
+        side = QtWidgets.QFrame()
+        side.setObjectName("Sidebar")
+        side.setFixedWidth(216)
+        sl = QtWidgets.QVBoxLayout(side)
+        sl.setContentsMargins(12, 18, 12, 12)
+        sl.setSpacing(4)
+
+        brand = QtWidgets.QHBoxLayout()
+        brand.setContentsMargins(6, 0, 0, 0)
+        brand.setSpacing(10)
+        logo = QtWidgets.QLabel()
+        pm = QtGui.QPixmap(resource_path("app_44.png"))
+        if not pm.isNull():
+            logo.setPixmap(pm.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        names = QtWidgets.QVBoxLayout(); names.setSpacing(0)
+        n1 = QtWidgets.QLabel("ECSuite"); n1.setObjectName("AppName")
+        n2 = QtWidgets.QLabel("电化学数据处理工具箱"); n2.setObjectName("AppSub")
+        names.addWidget(n1); names.addWidget(n2)
+        brand.addWidget(logo); brand.addLayout(names, 1)
+        sl.addLayout(brand)
+        sl.addSpacing(18)
+
+        def section(text):
+            lb = QtWidgets.QLabel(text); lb.setObjectName("NavSection")
+            sl.addWidget(lb)
+            sl.addSpacing(2)
+
+        self.nav = {}
+        group = QtWidgets.QButtonGroup(self)
+        group.setExclusive(True)
+
+        def nav(key, text, icon):
+            b = NavButton(text, icon)
+            b.clicked.connect(lambda: self.show_page(key))
+            group.addButton(b)
+            self.nav[key] = b
+            sl.addWidget(b)
+
+        section("循环伏安")
+        nav("cv", "CV 分段导出", "cv")
+        nav("diffusion", "扩散系数计算", "diffusion")
+        sl.addSpacing(12)
+        section("阻抗谱")
+        nav("eis", "原位 EIS 分段", "eis")
+        sl.addWidget(LinkHint())
+        nav("drt", "DRT 分析", "drt")
+        sl.addStretch(1)
+
+        self.bt_theme = NavButton("深色模式", "moon", checkable=False)
+        self.bt_theme.clicked.connect(self.toggle_theme)
+        sl.addWidget(self.bt_theme)
+        ver = QtWidgets.QLabel(f"v{__version__}  ·  DRT 基于 pyDRTtools"); ver.setObjectName("Version")
+        ver.setContentsMargins(8, 6, 0, 0)
+        sl.addWidget(ver)
+        root.addWidget(side)
+
+        # ---------------- 右侧
+        right = QtWidgets.QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        self.stack = QtWidgets.QStackedWidget()
+        for key in self.PAGES:
+            self.stack.addWidget(self.pages[key])
+        right.addWidget(self.stack, 1)
+        footer = QtWidgets.QFrame(); footer.setObjectName("Footer"); footer.setFixedHeight(28)
+        fl = QtWidgets.QHBoxLayout(footer); fl.setContentsMargins(28, 0, 28, 0)
+        self.lb_status = QtWidgets.QLabel("就绪"); self.lb_status.setObjectName("Status")
+        fl.addWidget(self.lb_status, 1)
+        right.addWidget(footer)
+        root.addLayout(right, 1)
+
+        # ---------------- 页面之间的联动
+        for p in self.pages.values():
+            p.status.connect(self.lb_status.setText)
+        self.cv_page.send_to_diffusion.connect(self._cv_to_diffusion)
+        self.eis_page.send_to_drt.connect(self._eis_to_drt)
+        self.eis_page.goto_drt.connect(lambda: self.show_page("drt"))
+        self.drt_page.back_to_eis.connect(lambda: self.show_page("eis"))
+        self.drt_page.params_changed.connect(self.eis_page.refresh_params_summary)
+
+        # ---------------- 主题、窗口大小
+        self.apply_theme(self.settings.value("ui/theme", "light"))
+        geo = self.settings.value("ui/geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        else:
+            self.resize(1180, 800)
+        page = self.settings.value("ui/page", "eis")
+        self.show_page(page if page in self.pages else "eis")
+
+        # ---------------- 后台加载 DRT 计算模块
+        self.loader = DrtLoader(self)
+        self.loader.loaded.connect(self._drt_loaded)
+        self.loader.failed.connect(self.drt_page.core_failed)
+        self.loader.start()
+
+    # ---------- 导航
+    def show_page(self, key):
+        self.stack.setCurrentWidget(self.pages[key])
+        self.nav[key].setChecked(True)
+        self.current = key
+        if key == "eis":
+            self.eis_page.refresh_params_summary()
+
+    def _cv_to_diffusion(self, path):
+        self.diff_page.set_extrema(path)
+        self.show_page("diffusion")
+
+    def _eis_to_drt(self, info):
+        self.drt_page.receive_link(info)
+        self.show_page("drt")
+
+    def _drt_loaded(self, core):
+        self.drt_page.set_core(core)
+        self.eis_page.set_drt_core(core)
+
+    # ---------- 主题
+    def apply_theme(self, name):
+        c = theme.set_current(name)
+        QtWidgets.QApplication.instance().setStyleSheet(theme.build_qss(c))
+        dark = c["name"] == "dark"
+        self.bt_theme.setText("浅色模式" if dark else "深色模式")
+        self.bt_theme.set_icon("sun" if dark else "moon")
+        self.settings.setValue("ui/theme", c["name"])
+        for p in self.pages.values():
+            p.theme_changed()
+        self.update()
+
+    def toggle_theme(self):
+        self.apply_theme("light" if theme.current()["name"] == "dark" else "dark")
+
+    # ---------- 关闭
+    def _running(self):
+        return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker)
+                if w is not None and w.isRunning()]
+
+    def closeEvent(self, e):
+        running = self._running()
+        if running:
+            if not Msg.ask(self, "还在处理中，确定要退出吗？", "正在处理"):
+                e.ignore()
+                return
+            for w in running:
+                w.stop()
+            for w in running:
+                w.wait(30000)
+        if self.loader.isRunning():
+            self.loader.wait(60000)
+        self.settings.setValue("ui/geometry", self.saveGeometry())
+        self.settings.setValue("ui/page", self.current)
+        self.settings.sync()
+        e.accept()

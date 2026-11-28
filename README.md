@@ -1,0 +1,111 @@
+# ECSuite 电化学数据处理工具箱
+
+把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT。
+
+## 功能
+
+| 页面 | 作用 |
+|---|---|
+| CV 分段导出 | 读取东华工作站导出的循环伏安（Multiple CV）Excel，按 Segment 拆分成 txt，可选出图，汇总每段的最大正电流 / 最小负电流（`segment_extrema.xlsx`），打包为 ZIP |
+| 扩散系数计算 | Randles–Ševčík 方程，对 i_p 与 √v 线性拟合，由阳极峰、阴极峰分别计算 D |
+| 原位 EIS 分段 | 读取东华工作站导出的原位 EIS Excel，按 Segment 分段，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
+| DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
+
+## 原位 EIS 分段 → DRT 联动
+
+在“原位 EIS 分段”页选好 Excel 后有三种用法：
+
+1. **开始拆分并导出 ZIP**：只拆分，与原 ECTools 相同。完成后提示条里有“把这次结果送入 DRT”。
+2. **拆分并送入 DRT 页面**：照常导出分段 ZIP，同时在输出文件夹生成 `<Excel名>_DRT输入/`，自动跳到 DRT 页面并填好，确认参数后开始。可以只勾选 charge 或 discharge。
+3. **一键拆分 + DRT**：用 DRT 页面当前的参数一次做完，得到 `<Excel名>_EIS分段+DRT.zip`：
+
+```
+<Excel名>_EIS分段+DRT/
+├── 01_EIS分段/      与单独拆分得到的 ZIP 内容相同
+├── 02_DRT输入/      送进 DRT 的三列数据（f, Z′, Z″），按 initial / charge / discharge 分文件夹
+└── 03_DRT/
+    ├── data_out/<分组>/xxx_DRT.txt      两列：tau (s)、gamma (Ω)
+    ├── figures/<分组>/xxx_DRT.png、xxx_Nyquist.png
+    ├── origin/DRT_Origin.py              （可选）Origin 脚本
+    ├── summary/                          原位汇总
+    │   ├── DRT_all.xlsx / DRT_all.txt   第一列 tau，其余每列一条谱（按测量顺序）
+    │   ├── DRT_overlay_all.png、DRT_overlay_<分组>.png
+    │   ├── DRT_map.png、DRT_map_log.png  横轴 tau，纵轴测量顺序（标电位），颜色为 gamma
+    │   └── Nyquist_overlay_all.png
+    └── parameters.txt
+```
+
+说明：
+
+- DRT 需要保留物理符号的 Z″（容抗弧为负）。“虚部符号”默认自动判断：绝大多数点为正时认为数据存的是 −Z″，导出时取反；也可以手动指定。
+- 各段频率范围不同时，汇总表和汇总图会插值到统一的对数 tau 网格（`parameters.txt` 里有说明）；每个文件单独的 `xxx_DRT.txt` 不受影响。
+- DRT 输入文件名形如 `003_discharge_1.8928V.txt`：测量序号、分组、名义电位。
+
+## 用 Origin 打开结果
+
+Origin 的项目文件（.opju）是私有格式，只能由 Origin 自己保存，所以程序输出的是一个 **Origin 脚本**。DRT 页“③ 导出压缩包”里打开 **同时输出 Origin 脚本**，压缩包里会多一个 `origin/` 文件夹（一键拆分 + DRT 也会带上）：
+
+- `DRT_Origin.py`：自带本次全部 DRT 结果的脚本
+- `如何在Origin里生成图表.txt`：用法
+
+运行本程序的电脑不需要有 Origin。之后在任何装有 Origin 2021 及以上的电脑上（不需要另外安装任何东西）：
+
+1. 打开 Origin，新建一个空项目
+2. 菜单 Window → Script Window，输入 `run -pyf "脚本的完整路径"` 回车
+3. 等几秒到十几秒，自己另存为 .opju
+
+脚本只往当前项目里添加内容，不会新建、关闭或保存项目。得到：
+
+- 工作簿 `DRT`：工作表 all / initial / charge / discharge，第一列 τ，其余每列一条谱的 γ，列的长名称是“序号 分组 电位”（如 `#3 discharge 1.8927V`）
+- 工作簿 `Nyquist`：每条谱两列 Z′、−Z″
+- 图的样式与 `summary/` 里的 PNG 一致（viridis 配色、右侧色标、方框坐标轴、对数横轴）：
+  - `DRT_all`（按测量顺序着色）、`DRT_initial` / `DRT_charge` / `DRT_discharge`（按电位着色）
+  - `DRT_map`、`DRT_map_log`：二维图，横轴 τ，纵轴测量顺序（刻度标电位，白色虚线分开各分组），颜色为 γ，线性 / 对数色标各一张
+  - `Nyquist`：按测量顺序着色
+- 工作簿 `DRT_map`、`DRT_map_log`、`DRT_aux` 是画二维图和色标用的辅助数据：二维图的数据在色标下限处截断，没有数据的格子填了一个低于下限的数（显示为灰色），分析请用工作簿 `DRT` 里的原始数值
+
+所有图都是普通的 Origin 图，可以继续调整。与 PNG 的差别：Nyquist 图没有强制等比例坐标；每个文件单独的 DRT / Nyquist 图不放进 Origin（PNG 在 `figures/` 里）。
+
+另外，CV 分段完成后可以点“用此结果计算扩散系数”，自动取出 `segment_extrema.xlsx` 并跳到扩散系数页。
+
+## 运行
+
+推荐 Python 3.11 或 3.12：
+
+```
+pip install -r requirements.txt
+python main.py
+```
+
+也可以双击 `run.bat`（优先使用本文件夹里的 `.venv`）。
+
+## 打包 exe
+
+双击 `build_exe.bat`，生成 `dist\ECSuite.exe`；运行 `build_exe.bat onedir` 生成启动更快的文件夹版本。
+
+## 测试
+
+```
+pip install pytest
+python -m pytest tests
+```
+
+把环境变量 `ECSUITE_SRC` 指向放有原版 `ECTools/` 和 `DRT_Batch/` 源码的文件夹时，会额外做与原版输出逐字节对照的测试；没有时这部分自动跳过。
+
+## 代码结构
+
+| 路径 | 内容 |
+|---|---|
+| `main.py` | 程序入口 |
+| `ecsuite/core/` | 计算核心，不依赖界面：`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`（一键流程）、`origin_export.py` / `origin_script.py`（输出 Origin 脚本） |
+| `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
+| `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动） |
+| `assets/` | 图标 |
+
+## DRT 参数说明
+
+默认参数：Gaussian 离散、Combined Re-Im Data、1st order 导数、λ = 1e-3（custom）、FWHM 系数 0.5。电感处理的默认值是 1（Fitting with Inductance），取值含义与 pyDRTtools 原版界面一致：0 = Fitting w/o Inductance，1 = Fitting with Inductance，2 = Discard Inductive Data。
+
+## 致谢与许可
+
+`pyDRTtools/` 目录来自 ciuccislab 的 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)，按 MIT 许可使用，原版权声明见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)。使用 DRT 结果发表论文时，请引用 pyDRTtools 的相关文献。

@@ -1,0 +1,9 @@
+numpy
+scipy
+pandas
+openpyxl
+matplotlib
+scikit-learn
+cvxopt
+PyQt5
+click
