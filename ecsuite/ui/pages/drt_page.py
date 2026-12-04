@@ -457,11 +457,13 @@ class DRTPage(Page):
         if res["stopped"]:
             msg = "已中途停止。" + msg
         self.status.emit("DRT：" + msg)
+        self.notify.emit("DRT 计算完成", msg, True)
         self.banner.show_message(f"<b>处理完成</b>：{msg}。结果已保存到 {res['zip_path']}", "success",
                                  [("打开所在文件夹", self._open_result_dir)])
 
     def _on_error(self, msg):
         self.status.emit("DRT：出错")
+        self.notify.emit("DRT 没有完成", msg, False)
         self.banner.show_message(f"<b>没有完成</b>：{msg}", "error")
 
     def _on_finished(self):

@@ -119,6 +119,7 @@ class CVPage(Page):
         self.last_zip = res["zip_path"]
         self.pbar.setRange(0, 1); self.pbar.setValue(1)
         self.status.emit(f"CV 分段：完成，共 {res['segments']} 个 Segment")
+        self.notify.emit("CV 分段完成", f"共 {res['segments']} 个 Segment，已保存 {os.path.basename(res['zip_path'])}", True)
         self.banner.show_message(
             f"<b>处理完成</b>：共 {res['segments']} 个 Segment，已保存到 {res['zip_path']}", "success",
             [("用此结果计算扩散系数 →", self._to_diffusion),
@@ -128,6 +129,7 @@ class CVPage(Page):
         self.pbar.setRange(0, 1); self.pbar.setValue(0)
         self.log.append(f"[错误] {msg}")
         self.status.emit("CV 分段：出错")
+        self.notify.emit("CV 分段出错", msg, False)
         self.banner.show_message(f"<b>处理失败</b>：{msg}", "error")
 
     def _finished(self):

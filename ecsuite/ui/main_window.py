@@ -127,7 +127,8 @@ class MainWindow(QtWidgets.QWidget):
 
         # ---------------- 页面之间的联动
         for p in self.pages.values():
-            p.status.connect(self.lb_status.setText)
+            p.status.connect(self.set_status)
+            p.notify.connect(self._notify)
         self.cv_page.send_to_diffusion.connect(self._cv_to_diffusion)
         self.eis_page.send_to_drt.connect(self._eis_to_drt)
         self.eis_page.goto_drt.connect(lambda: self.show_page("drt"))
@@ -149,6 +150,11 @@ class MainWindow(QtWidgets.QWidget):
         self.loader.loaded.connect(self._drt_loaded)
         self.loader.failed.connect(self.drt_page.core_failed)
         self.loader.start()
+
+        # ---------------- 右下角托盘图标
+        self._quitting = False
+        self._tray_hint_shown = False
+        self._build_tray()
 
     # ---------- 导航
     def show_page(self, key):
@@ -178,6 +184,8 @@ class MainWindow(QtWidgets.QWidget):
         self.bt_theme.setText("浅色模式" if dark else "深色模式")
         self.bt_theme.set_icon("sun" if dark else "moon")
         self.settings.setValue("ui/theme", c["name"])
+        if hasattr(self, "tray"):
+            self._sync_tray_menu()
         for p in self.pages.values():
             p.theme_changed()
         self.update()
@@ -185,15 +193,108 @@ class MainWindow(QtWidgets.QWidget):
     def toggle_theme(self):
         self.apply_theme("light" if theme.current()["name"] == "dark" else "dark")
 
+    # ---------- 托盘
+    @staticmethod
+    def tray_available():
+        return QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()
+
+    def _build_tray(self):
+        self.tray = QtWidgets.QSystemTrayIcon(app_icon(), self)
+        menu = QtWidgets.QMenu(self)
+        self.act_toggle = menu.addAction("显示主窗口", self.toggle_window)
+        menu.addSeparator()
+        for key, text in (("cv", "CV 分段导出"), ("diffusion", "扩散系数计算"),
+                          ("eis", "原位 EIS 分段"), ("drt", "DRT 分析")):
+            menu.addAction(text, lambda k=key: self.show_from_tray(k))
+        menu.addSeparator()
+        self.act_theme = menu.addAction("", self.toggle_theme)
+        self.act_to_tray = menu.addAction("关闭窗口时最小化到托盘")
+        self.act_to_tray.setCheckable(True)
+        self.act_to_tray.setChecked(self.settings.value("ui/close_to_tray", False, type=bool))
+        self.act_to_tray.toggled.connect(lambda on: self.settings.setValue("ui/close_to_tray", on))
+        menu.addSeparator()
+        menu.addAction("退出 ECSuite", self.quit_app)
+        menu.aboutToShow.connect(self._sync_tray_menu)
+        self.tray_menu = menu
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._tray_activated)
+        self.tray.messageClicked.connect(lambda: self.show_from_tray())
+        self.act_to_tray.setEnabled(self.tray_available())
+        self._update_tray_tooltip(self.lb_status.text())
+        self._sync_tray_menu()
+        if self.tray_available():
+            self.tray.show()
+
+    def set_status(self, text):
+        """底部状态栏文字，同时更新托盘图标的提示。"""
+        self.lb_status.setText(text)
+        if hasattr(self, "tray"):
+            self._update_tray_tooltip(text)
+
+    def _update_tray_tooltip(self, status):
+        self.tray.setToolTip(f"ECSuite {__version__}\n{status}")
+
+    def _sync_tray_menu(self):
+        visible = self.isVisible() and not self.isMinimized()
+        self.act_toggle.setText("隐藏到托盘" if visible else "显示主窗口")
+        dark = theme.current()["name"] == "dark"
+        self.act_theme.setText("切换到浅色模式" if dark else "切换到深色模式")
+
+    def _tray_activated(self, reason):
+        if reason in (QtWidgets.QSystemTrayIcon.Trigger, QtWidgets.QSystemTrayIcon.DoubleClick):
+            self.toggle_window()
+
+    def toggle_window(self):
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            self.hide()
+        else:
+            self.show_from_tray()
+
+    def show_from_tray(self, page=None):
+        if page:
+            self.show_page(page)
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _notify(self, title, text, ok):
+        """任务完成时：窗口不在前台就从托盘弹出通知。"""
+        if not self.tray.isVisible():
+            return
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            return
+        icon = QtWidgets.QSystemTrayIcon.Information if ok else QtWidgets.QSystemTrayIcon.Warning
+        self.tray.showMessage(title, text, icon, 8000)
+
+    def quit_app(self):
+        """真正退出（托盘菜单“退出”）：仍会确认正在进行的任务。"""
+        self._quitting = True
+        if self._running():
+            self.show_from_tray()                       # 让确认对话框出现在看得见的窗口上
+        if not self.close():
+            self._quitting = False
+
     # ---------- 关闭
     def _running(self):
         return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker)
                 if w is not None and w.isRunning()]
 
     def closeEvent(self, e):
+        if (not self._quitting and self.act_to_tray.isChecked() and self.tray.isVisible()):
+            # 关闭窗口时最小化到托盘：程序和正在进行的任务继续运行
+            e.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray.showMessage("ECSuite 仍在运行", "已最小化到右下角托盘。点托盘图标打开，右键可以退出。",
+                                      QtWidgets.QSystemTrayIcon.Information, 5000)
+            return
         running = self._running()
         if running:
             if not Msg.ask(self, "还在处理中，确定要退出吗？", "正在处理"):
+                self._quitting = False
                 e.ignore()
                 return
             for w in running:
@@ -205,4 +306,8 @@ class MainWindow(QtWidgets.QWidget):
         self.settings.setValue("ui/geometry", self.saveGeometry())
         self.settings.setValue("ui/page", self.current)
         self.settings.sync()
+        self.tray.hide()
         e.accept()
+        app = QtWidgets.QApplication.instance()
+        if app is not None and not app.quitOnLastWindowClosed():
+            QtCore.QTimer.singleShot(0, app.quit)

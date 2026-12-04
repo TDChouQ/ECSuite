@@ -416,6 +416,7 @@ class LinkHint(QtWidgets.QWidget):
 # ---------------------------------------------------------------- 页面基类
 class Page(QtWidgets.QWidget):
     status = QtCore.pyqtSignal(str)
+    notify = QtCore.pyqtSignal(str, str, bool)      # 标题、内容、是否成功（窗口不在前台时由托盘弹出通知）
 
     def __init__(self, title, desc):
         super().__init__()

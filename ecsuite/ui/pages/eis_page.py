@@ -232,6 +232,7 @@ class EISPage(Page):
     def _error(self, msg):
         self.pbar.setRange(0, 1); self.pbar.setValue(0)
         self.status.emit("原位 EIS：出错")
+        self.notify.emit("原位 EIS 没有完成", msg, False)
         self.banner.show_message(f"<b>没有完成</b>：{msg}", "error")
 
     def _finished(self):
@@ -284,6 +285,7 @@ class EISPage(Page):
         self.last, self.last_zip = res, res["zip_path"]
         c = res["counts"]
         self.status.emit(f"原位 EIS：拆分完成，共 {len(res['segments'])} 段")
+        self.notify.emit("原位 EIS 拆分完成", f"共 {len(res['segments'])} 段，已保存 {os.path.basename(res['zip_path'])}", True)
         self.banner.show_message(
             f"<b>拆分完成</b>：共 {len(res['segments'])} 段（initial {c['initial']} / charge {c['charge']} / "
             f"discharge {c['discharge']}），已写入 {res['n']} 个 txt 和 summary.csv 到 {res['zip_path']}",
@@ -332,6 +334,7 @@ class EISPage(Page):
         self.last_zip = res.get("zip_path")
         g = res["by_group"]
         self.status.emit(f"原位 EIS：已送入 DRT，共 {res['count']} 条谱")
+        self.notify.emit("已送入 DRT", f"共 {res['count']} 条谱，确认参数后点“开始处理”", True)
         self.banner.show_message(
             f"<b>已送入 DRT 页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
             f"discharge {g['discharge']}），DRT 输入文件夹：{res['drt_dir']}", "success")
@@ -381,5 +384,6 @@ class EISPage(Page):
         if res["stopped"]:
             msg = "已中途停止。" + msg
         self.status.emit("原位 EIS：一键拆分 + DRT 完成")
+        self.notify.emit("一键拆分 + DRT 完成", msg, True)
         self.banner.show_message(f"<b>一键拆分 + DRT 完成</b>：{msg}。结果已保存到 {res['zip_path']}",
                                  "success", [("打开所在文件夹", lambda: reveal_in_explorer(self.last_zip))])

@@ -162,3 +162,54 @@ def test_settings_persist(qapp, tmp_path):
     assert theme.current()["name"] == "dark" and w2.current == "cv"
     w2.apply_theme("light")
     w2.close()
+
+
+def test_tray_menu_and_close_to_tray(win, qapp, monkeypatch):
+    from ecsuite.ui import theme
+    # 托盘菜单：页面跳转、主题切换文字
+    acts = {a.text(): a for a in win.tray_menu.actions() if a.text()}
+    assert {"CV 分段导出", "扩散系数计算", "原位 EIS 分段", "DRT 分析", "退出 ECSuite"} <= set(acts)
+    acts["DRT 分析"].trigger()
+    assert win.current == "drt" and win.isVisible()
+    win._sync_tray_menu()
+    assert win.act_theme.text() == "切换到深色模式"
+    win.act_theme.trigger()
+    win._sync_tray_menu()
+    assert theme.current()["name"] == "dark" and win.act_theme.text() == "切换到浅色模式"
+    win.act_theme.trigger()
+    # 状态文字同步到托盘提示
+    win.pages["cv"].status.emit("CV 分段：处理中…")
+    assert win.lb_status.text() == "CV 分段：处理中…" and win.tray.toolTip().endswith("CV 分段：处理中…")
+    # 关闭到托盘：托盘可见时只隐藏窗口，不退出
+    monkeypatch.setattr(win.tray, "isVisible", lambda: True)
+    shown = []
+    monkeypatch.setattr(win.tray, "showMessage", lambda *a: shown.append(a))
+    win.act_to_tray.setEnabled(True)
+    win.act_to_tray.setChecked(True)
+    assert win.settings.value("ui/close_to_tray", type=bool) is True
+    win.close()
+    qapp.processEvents()
+    assert not win.isVisible() and shown and shown[0][0] == "ECSuite 仍在运行"
+    # 窗口不在前台时，任务完成会从托盘弹出通知
+    win.pages["drt"].notify.emit("DRT 计算完成", "成功 3 个", True)
+    assert shown[-1][:2] == ("DRT 计算完成", "成功 3 个")
+    win.show_from_tray("eis")
+    assert win.isVisible() and win.current == "eis"
+    win.act_to_tray.setChecked(False)
+
+
+def test_splash_screen(qapp):
+    from ecsuite.ui.splash import SplashScreen, render_static, SIZE
+    img = render_static(2.0)
+    assert (img.width(), img.height()) == (SIZE[0] * 2, SIZE[1] * 2)
+    s = SplashScreen(min_seconds=0.2)
+    s.show()
+    a0 = s._angle
+    s.step("正在加载界面…")
+    s.pump(0.15)
+    assert s._message == "正在加载界面…" and s._angle != a0            # 加载圈在转
+    w = QtWidgets.QWidget()
+    s.finish(w)
+    qapp.processEvents()
+    assert w.isVisible() and not s.isVisible()
+    w.close()

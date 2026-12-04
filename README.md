@@ -16,6 +16,8 @@
 | 原位 EIS 分段 | 读取东华工作站导出的原位 EIS Excel，按 Segment 分段，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
 | DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
 
+其他：浅色 / 深色主题；右下角托盘图标（任务完成时弹出通知，可选关闭窗口时最小化到托盘）；启动画面。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 原位 EIS 分段 → DRT 联动
 
 在“原位 EIS 分段”页选好 Excel 后有三种用法：
@@ -86,7 +88,7 @@ python main.py
 
 ## 打包 exe
 
-双击 `build_exe.bat`，生成 `dist\ECSuite.exe`；运行 `build_exe.bat onedir` 生成启动更快的文件夹版本。
+双击 `build_exe.bat`，生成 `dist\ECSuite.exe`；运行 `build_exe.bat onedir` 生成启动更快的文件夹版本。打包配置在 `ECSuite.spec`（启动图、exe 版本信息），打包完成后会自动运行 `ECSuite.exe --selftest` 检查计算模块。修改启动画面后运行 `python tools/make_splash.py` 重新生成 `assets/splash.png`。
 
 ## 测试
 

@@ -63,9 +63,28 @@ def selftest(report_path):
     return code
 
 
+def _startup_log(t0, marks):
+    """设置了环境变量 ECSUITE_STARTUP_LOG 时，把启动各阶段的耗时写到该文件（检查启动速度用）。"""
+    import os
+    import time
+    path = os.environ.get("ECSUITE_STARTUP_LOG")
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            for name, t in marks:
+                fh.write(f"{name}\t{t - t0:.3f}\n")
+    except Exception:
+        pass
+
+
 def main():
+    import time
+    t0 = time.perf_counter()
+    marks = [("python_start", t0)]
     multiprocessing.freeze_support()
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
+        _close_bootloader_splash()
         sys.exit(selftest(sys.argv[2]))
     try:
         if hasattr(sys.stdout, "reconfigure"):
@@ -85,13 +104,47 @@ def main():
         except Exception:
             pass
 
-    from ecsuite.ui.main_window import MainWindow, app_icon
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setWindowIcon(app_icon())
-    w = MainWindow()
-    w.show()
+    app.setQuitOnLastWindowClosed(False)            # 有托盘图标；主窗口关闭时由主窗口自己退出程序
+    splash = None
+    try:
+        from PyQt5 import QtGui
+        from ecsuite import resource_path
+        app.setWindowIcon(QtGui.QIcon(resource_path("app.ico")))
+        # 先显示带动画的启动画面，再关掉解压阶段的静态启动图，中间不留空白
+        from ecsuite.ui.splash import SplashScreen, close_bootloader_splash
+        splash = SplashScreen()
+        splash.show()
+        splash.pump(0.05)
+        close_bootloader_splash()
+        marks.append(("splash_shown", time.perf_counter()))
+
+        splash.step("正在加载界面…")
+        from ecsuite.ui.main_window import MainWindow
+        splash.step("正在准备窗口…")
+        w = MainWindow()
+        marks.append(("window_built", time.perf_counter()))
+        splash.step("即将完成…")
+        splash.finish(w)
+        marks.append(("window_shown", time.perf_counter()))
+    except Exception:
+        import traceback
+        _close_bootloader_splash()
+        if splash is not None:
+            splash.close()
+        QtWidgets.QMessageBox.critical(None, "ECSuite 启动失败", traceback.format_exc())
+        sys.exit(1)
+    _startup_log(t0, marks)
     sys.exit(app.exec_())
+
+
+def _close_bootloader_splash():
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

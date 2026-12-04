@@ -10,15 +10,20 @@ cd /d "%~dp0"
 set MODE=--onefile
 if /i "%~1"=="onedir" set MODE=--onedir
 
-REM ---- pick a Python (3.10 - 3.13 recommended) ----
+REM ---- clean virtual environment, so the exe only contains what it needs ----
+set VPY=.venv_build\Scripts\python.exe
+if exist "%VPY%" goto have_venv
+
+REM ---- pick a Python (3.10 - 3.13). Call py.exe / python.exe explicitly: a plain "py" can
+REM ---- resolve to a stray py.py on PATH instead of the Python launcher.
 set PY=
 for %%V in (3.12 3.11 3.13 3.10) do (
     if not defined PY (
-        py -%%V -c "import sys" >nul 2>&1 && set PY=py -%%V
+        py.exe -%%V -c "import sys" >nul 2>&1 && set PY=py.exe -%%V
     )
 )
 if not defined PY (
-    python -c "import sys" >nul 2>&1 && set PY=python
+    python.exe -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1 && set PY=python.exe
 )
 if not defined PY (
     echo [ERROR] No Python found. Install Python 3.11/3.12 from python.org first.
@@ -26,13 +31,12 @@ if not defined PY (
 )
 echo Using Python: %PY%
 %PY% --version
+echo Creating build environment .venv_build ...
+%PY% -m venv .venv_build || (echo [ERROR] venv creation failed & pause & exit /b 1)
 
-REM ---- clean virtual environment, so the exe only contains what it needs ----
-if not exist ".venv_build\Scripts\python.exe" (
-    echo Creating build environment .venv_build ...
-    %PY% -m venv .venv_build || (echo [ERROR] venv creation failed & pause & exit /b 1)
-)
-set VPY=.venv_build\Scripts\python.exe
+:have_venv
+echo Build environment:
+"%VPY%" --version
 
 echo Installing dependencies (first time takes a few minutes) ...
 %VPY% -m pip install --upgrade pip >nul
@@ -42,20 +46,14 @@ echo Checking that the calculation modules import correctly ...
 %VPY% -c "import ecsuite.core.cv, ecsuite.core.eis_split, ecsuite.core.pipeline; print('core OK')" || (echo [ERROR] import test failed & pause & exit /b 1)
 
 echo Building exe ...
-%VPY% -m PyInstaller --noconfirm --clean %MODE% --windowed ^
-    --name ECSuite ^
-    --icon assets\app.ico ^
-    --add-data "assets;assets" ^
-    --paths . ^
-    --collect-submodules pyDRTtools ^
-    --collect-submodules ecsuite ^
-    --collect-all cvxopt ^
-    --hidden-import openpyxl ^
-    --add-data "ecsuite\core\origin_script.py;ecsuite\core" ^
-    --exclude-module tkinter ^
-    --exclude-module PyQt6 --exclude-module PySide2 --exclude-module PySide6 ^
-    --exclude-module IPython --exclude-module jupyter ^
-    main.py || (echo [ERROR] PyInstaller failed & pause & exit /b 1)
+if "%MODE%"=="--onedir" (set ECSUITE_ONEDIR=1) else (set ECSUITE_ONEDIR=)
+%VPY% -m PyInstaller --noconfirm --clean ECSuite.spec || (echo [ERROR] PyInstaller failed & pause & exit /b 1)
+
+echo Self-test of the built program ...
+if "%MODE%"=="--onefile" (set EXE=dist\ECSuite.exe) else (set EXE=dist\ECSuite\ECSuite.exe)
+start "" /wait "%EXE%" --selftest "%TEMP%\ecsuite_selftest.txt"
+type "%TEMP%\ecsuite_selftest.txt" | findstr /b "SELFTEST"
+findstr /b /c:"SELFTEST OK" "%TEMP%\ecsuite_selftest.txt" >nul || (echo [ERROR] self-test failed, see %TEMP%\ecsuite_selftest.txt & pause & exit /b 1)
 
 echo.
 echo ============================================================
