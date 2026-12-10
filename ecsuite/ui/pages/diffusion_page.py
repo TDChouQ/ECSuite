@@ -109,7 +109,19 @@ class DiffusionPage(Page):
     def set_extrema(self, path, from_cv=True, scan_rate=None):
         self.ed_extrema.setText(path)
         rate_note = ""
-        if scan_rate is not None:
+        if isinstance(scan_rate, dict):
+            v_text = scan_rate.get("v_text", "")
+            seg_text = scan_rate.get("seg_text", "")
+            if v_text:
+                self.ed_v.setText(v_text)
+            if seg_text:
+                self.ed_seg.setText(seg_text)
+            if v_text and seg_text:
+                rate_note = (
+                    f" 已自动填入多扫速列表 <b>{v_text} V/s</b> 与对应 Segment <b>{seg_text}</b>"
+                    f"（每个扫速默认取最后一圈）。"
+                )
+        elif scan_rate is not None:
             from ...core.methods.protocol import fmt_num
             rate_str = fmt_num(float(scan_rate))
             self.ed_v.setText(rate_str)

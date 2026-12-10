@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """方法生成器页：按电池类型与参数自动生成辰华 (.mcr) / 东华 (.xml) 实验方法。"""
 import json
+import math
 import os
 from pathlib import Path
 
@@ -8,15 +9,19 @@ from PyQt5 import QtCore, QtWidgets
 from PyQt5.QtCore import Qt
 
 from ...core.methods import (
+    CHI_DEFAULT_CP_TIME_LIMIT,
+    DONGHUA_DEFAULT_CP_TIME_LIMIT,
     CVParams,
     CellType,
     InsituParams,
     build_cv_steps,
     build_insitu_steps,
     chi_macro,
+    cp_split_count,
     donghua_xml,
     estimate_max_cp_time,
     fmt_num,
+    initial_eis_count,
     insitu_warnings,
     make_points,
     validate_cv,
@@ -102,6 +107,7 @@ class MethodPage(Page):
         self._loading_state = False
         self._start_custom = False
         self._end_custom = False
+        self._cp_limit_custom = False
         self._rendered_bytes = None
         self._last_steps = []
         self._last_params = None
@@ -170,12 +176,18 @@ class MethodPage(Page):
         common_form.addRow("电位窗口", win_row)
 
         self.folder_row_widget = QtWidgets.QWidget()
-        f_lay = QtWidgets.QHBoxLayout(self.folder_row_widget)
+        f_col = QtWidgets.QVBoxLayout(self.folder_row_widget)
+        f_col.setContentsMargins(0, 0, 0, 0)
+        f_col.setSpacing(4)
+        f_lay = QtWidgets.QHBoxLayout()
         f_lay.setContentsMargins(0, 0, 0, 0)
         f_lay.setSpacing(8)
         self.ed_folder = PathEdit("dir", placeholder=r"纯 ASCII 路径，如 C:\chi\data（写入宏的 folder: 行）")
         f_lay.addWidget(self.ed_folder, 1)
         f_lay.addWidget(button("浏览…", on_click=self._pick_folder, min_width=84))
+        f_col.addLayout(f_lay)
+        self.lb_folder_hint = muted("该文件夹必须在仪器电脑上已存在", wrap=False)
+        f_col.addWidget(self.lb_folder_hint)
         self.lb_folder = QtWidgets.QLabel("保存文件夹 *")
         common_form.addRow(self.lb_folder, self.folder_row_widget)
         c2.add(common_form)
@@ -224,16 +236,16 @@ class MethodPage(Page):
         c3.add(self.lb_note)
         self.body.addWidget(c3, 1)
 
-        # 绑定信号
-        self.rb_insitu.toggled.connect(self._on_mode_changed)
-        self.rb_cathode.toggled.connect(self._on_mode_changed)
-        self.rb_anode.toggled.connect(self._on_mode_changed)
-        self.rb_full.toggled.connect(self._on_mode_changed)
+        # S1: 通过 QButtonGroup.buttonToggled 响应两个方向的切换，只在 checked=True 时处理
+        self.grp_exp.buttonToggled.connect(self._on_group_toggled)
+        self.grp_cell.buttonToggled.connect(self._on_group_toggled)
 
         self.ed_upper.textChanged.connect(self._on_window_changed)
         self.ed_lower.textChanged.connect(self._on_window_changed)
         self.ed_cv_start.textEdited.connect(self._mark_start_custom)
         self.ed_cv_end.textEdited.connect(self._mark_end_custom)
+        self.ed_cp_limit.textEdited.connect(self._mark_cp_limit_custom)
+        self.sw_from_ocp.toggled.connect(self._sync_ui_visibility)
 
         self._connect_invalidation()
 
@@ -258,7 +270,7 @@ class MethodPage(Page):
         self.ed_current_ma = QtWidgets.QLineEdit()
         self.ed_current_ma.setPlaceholderText("例如 0.1（内部换算为 A）")
         self.ed_capacity = QtWidgets.QLineEdit()
-        self.ed_capacity.setPlaceholderText("可选，用于估算恒流耗时")
+        self.ed_capacity.setPlaceholderText("可选，用于估算耗时并自动拆分")
 
         self.sp_ocp_eis = QtWidgets.QSpinBox()
         self.sp_ocp_eis.setRange(0, 20)
@@ -273,6 +285,7 @@ class MethodPage(Page):
         self.ed_f_high = QtWidgets.QLineEdit("100000")
         self.ed_f_low = QtWidgets.QLineEdit("0.1")
         self.ed_amp_mv = QtWidgets.QLineEdit("5")
+        self.lb_amp = QtWidgets.QLabel("振幅 (mV)")
         self.sp_pts_dec = QtWidgets.QSpinBox()
         self.sp_pts_dec.setRange(1, 100)
         self.sp_pts_dec.setValue(10)
@@ -293,7 +306,7 @@ class MethodPage(Page):
         grid.addWidget(QtWidgets.QLabel("频率下限 (Hz)"), 2, 2)
         grid.addWidget(self.ed_f_low, 2, 3)
 
-        grid.addWidget(QtWidgets.QLabel("交流振幅 (mV)"), 3, 0)
+        grid.addWidget(self.lb_amp, 3, 0)
         grid.addWidget(self.ed_amp_mv, 3, 1)
         grid.addWidget(self.lb_pts_dec, 3, 2)
         grid.addWidget(self.sp_pts_dec, 3, 3)
@@ -337,7 +350,7 @@ class MethodPage(Page):
         adv_g.setHorizontalSpacing(14)
         adv_g.setVerticalSpacing(6)
         self.ed_qt = QtWidgets.QLineEdit("0")
-        self.ed_cp_limit = QtWidgets.QLineEdit("100000")
+        self.ed_cp_limit = QtWidgets.QLineEdit(self._default_cp_limit_text())
         self.ed_cp_interval = QtWidgets.QLineEdit("10")
         adv_g.addWidget(QtWidgets.QLabel("测前静置 qt (s)"), 0, 0)
         adv_g.addWidget(self.ed_qt, 0, 1)
@@ -362,17 +375,19 @@ class MethodPage(Page):
         grid = QtWidgets.QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
+        self.lb_cv_start = QtWidgets.QLabel("起始电位 (V)")
         self.ed_cv_start = QtWidgets.QLineEdit()
         self.ed_cv_start.setPlaceholderText("默认按电池类型自动填写")
+        self.lb_cv_end = QtWidgets.QLabel("终止电位 (V)")
         self.ed_cv_end = QtWidgets.QLineEdit()
         self.ed_cv_end.setPlaceholderText("默认按电池类型自动填写")
         self.ed_cv_qt = QtWidgets.QLineEdit("0")
         self.ed_cv_si_mv = QtWidgets.QLineEdit("1")
         self.sw_from_ocp = Switch("从开路电位开始", True)
 
-        grid.addWidget(QtWidgets.QLabel("起始电位 (V)"), 0, 0)
+        grid.addWidget(self.lb_cv_start, 0, 0)
         grid.addWidget(self.ed_cv_start, 0, 1)
-        grid.addWidget(QtWidgets.QLabel("终止电位 (V)"), 0, 2)
+        grid.addWidget(self.lb_cv_end, 0, 2)
         grid.addWidget(self.ed_cv_end, 0, 3)
         grid.addWidget(QtWidgets.QLabel("静置时间 qt (s)"), 1, 0)
         grid.addWidget(self.ed_cv_qt, 1, 1)
@@ -381,6 +396,8 @@ class MethodPage(Page):
         grid.addWidget(self.sw_from_ocp, 2, 0, 1, 2)
         self.lb_cv_cl_hint = muted("辰华宏中 cl = 圈数 × 2（段数）", wrap=False)
         grid.addWidget(self.lb_cv_cl_hint, 2, 2, 1, 2)
+        self.lb_cv_ocp_hint = muted("", wrap=True)
+        grid.addWidget(self.lb_cv_ocp_hint, 3, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
@@ -403,7 +420,11 @@ class MethodPage(Page):
 
         return w
 
-    # ---------- 状态读写与信号联动
+    # ---------- 默认值与状态读写
+    def _default_cp_limit_text(self) -> str:
+        val = CHI_DEFAULT_CP_TIME_LIMIT if self.instrument == "chi" else DONGHUA_DEFAULT_CP_TIME_LIMIT
+        return fmt_num(val)
+
     def experiment_type(self) -> str:
         return "cv" if self.rb_cv.isChecked() else "insitu"
 
@@ -446,6 +467,7 @@ class MethodPage(Page):
             "discharge_pts": self.ed_discharge_pts.toPlainText(),
             "qt": self.ed_qt.text(),
             "cp_limit": self.ed_cp_limit.text(),
+            "cp_limit_custom": self._cp_limit_custom,
             "cp_interval": self.ed_cp_interval.text(),
             "cv_start": self.ed_cv_start.text(),
             "cv_end": self.ed_cv_end.text(),
@@ -478,7 +500,8 @@ class MethodPage(Page):
         self.ed_charge_pts.setPlainText("")
         self.ed_discharge_pts.setPlainText("")
         self.ed_qt.setText("0")
-        self.ed_cp_limit.setText("100000")
+        self._cp_limit_custom = False
+        self.ed_cp_limit.setText(self._default_cp_limit_text())
         self.ed_cp_interval.setText("10")
         self._start_custom = False
         self._end_custom = False
@@ -517,7 +540,11 @@ class MethodPage(Page):
             self.ed_charge_pts.setPlainText(d.get("charge_pts", ""))
             self.ed_discharge_pts.setPlainText(d.get("discharge_pts", ""))
             self.ed_qt.setText(d.get("qt", "0"))
-            self.ed_cp_limit.setText(d.get("cp_limit", "100000"))
+            self._cp_limit_custom = bool(d.get("cp_limit_custom", False))
+            self.ed_cp_limit.setText(
+                d.get("cp_limit", self._default_cp_limit_text())
+                if self._cp_limit_custom else self._default_cp_limit_text()
+            )
             self.ed_cp_interval.setText(d.get("cp_interval", "10"))
             self._start_custom = bool(d.get("start_custom", False))
             self._end_custom = bool(d.get("end_custom", False))
@@ -530,6 +557,7 @@ class MethodPage(Page):
             self._set_cv_rows(rows)
         finally:
             self._loading_state = False
+            self._sync_ui_visibility()
             self._update_adv_header()
             self._invalidate_preview()
 
@@ -545,8 +573,12 @@ class MethodPage(Page):
         self._sync_ui_visibility()
         self._load_state(self._cur_key)
 
-    def _on_mode_changed(self, checked=True):
-        if not checked or self._loading_state:
+    def _on_group_toggled(self, _button, checked):
+        if checked:
+            self._on_mode_changed()
+
+    def _on_mode_changed(self):
+        if self._loading_state:
             return
         new_key = self._state_key()
         if new_key == self._cur_key:
@@ -558,7 +590,7 @@ class MethodPage(Page):
         self._sync_ui_visibility()
         self._load_state(self._cur_key)
 
-    def _sync_ui_visibility(self):
+    def _sync_ui_visibility(self, *_):
         is_chi = self.instrument == "chi"
         is_cv = self.experiment_type() == "cv"
         ct = self.cell_type()
@@ -567,16 +599,40 @@ class MethodPage(Page):
         self.lb_cell_desc.setText(CELL_TYPE_INFO[ct][1])
         self.param_stack.setCurrentIndex(1 if is_cv else 0)
 
-        # CHI 专用 / 东华专用控件显隐
+        # CHI 专用 / 东华专用控件显隐与标签
         self.lb_folder.setVisible(is_chi)
         self.folder_row_widget.setVisible(is_chi)
+        self.lb_amp.setText("振幅 (mV，半峰峰值)" if is_chi else "振幅 (mV，有效值 RMS)")
         self.lb_pts_dec.setVisible(not is_chi)
         self.sp_pts_dec.setVisible(not is_chi)
         self.lb_cv_cl_hint.setVisible(is_chi)
+
+        # A2: 东华模式下隐藏“终止电位”
+        self.lb_cv_end.setVisible(is_chi)
+        self.ed_cv_end.setVisible(is_chi)
+
+        # M2 + A6: 东华开启从开路开始时禁用起始电位并说明；辰华开启从开路开始时提示 0.01 V 间距要求
+        from_ocp = self.sw_from_ocp.isChecked()
+        if not is_chi and from_ocp:
+            self.ed_cv_start.setEnabled(False)
+            self.lb_cv_ocp_hint.setText("东华从开路电位直接扫向顶点 1（自定义起始电位在关闭“从开路电位开始”后生效）")
+            self.lb_cv_ocp_hint.setVisible(True)
+        elif is_chi and from_ocp:
+            self.ed_cv_start.setEnabled(True)
+            self.lb_cv_ocp_hint.setText("提示：开路电位与起始电位需相差至少 0.01 V，否则辰华预扫描 LSV 会报错。")
+            self.lb_cv_ocp_hint.setVisible(True)
+        else:
+            self.ed_cv_start.setEnabled(True)
+            self.lb_cv_ocp_hint.setText("")
+            self.lb_cv_ocp_hint.setVisible(False)
+
         self.tbl_preview.setColumnHidden(3, not is_chi)
 
         if is_chi:
-            self.lb_note.setText("提示：上机前先在辰华软件里用『宏检查』(macrotest) 检查一遍，再跑一个截短版。")
+            self.lb_note.setText(
+                "提示：上机前先在辰华软件里用『宏检查』(macrotest) 检查一遍，再跑一个截短版；"
+                "若恒流步已自动拆分为多段，起始电位已越过截止电位的后续分段预期立即结束（首次使用请上机确认）。"
+            )
         else:
             self.lb_note.setText("提示：电流单位按 mA 写入，首次使用请在东华软件中打开生成的文件核对电流数值和单位。")
 
@@ -597,6 +653,9 @@ class MethodPage(Page):
     def _mark_end_custom(self, text):
         self._end_custom = bool(text.strip())
 
+    def _mark_cp_limit_custom(self, text):
+        self._cp_limit_custom = bool(text.strip())
+
     def _toggle_adv(self):
         self.adv_box.setVisible(not self.adv_box.isVisible())
         self._update_adv_header()
@@ -604,7 +663,7 @@ class MethodPage(Page):
     def _update_adv_header(self, *_):
         arrow = "▾" if self.adv_box.isVisible() else "▸"
         qt = self.ed_qt.text().strip() or "0"
-        tl = self.ed_cp_limit.text().strip() or "100000"
+        tl = self.ed_cp_limit.text().strip() or self._default_cp_limit_text()
         si = self.ed_cp_interval.text().strip() or "10"
         self.bt_adv_toggle.setText(f"{arrow} 更多时序参数（测前静置 {qt} s · 恒流上限 {tl} s · 记录间隔 {si} s）")
 
@@ -631,6 +690,9 @@ class MethodPage(Page):
         self._last_steps = []
         self._last_params = None
         self.bt_save.setEnabled(False)
+        self.tbl_preview.setRowCount(0)
+        self.warn_banner.hide()
+        self.lb_summary.setText("请填写参数后点击“检查并预览”")
 
     # ---------- 交互助手
     def _pick_folder(self):
@@ -639,6 +701,27 @@ class MethodPage(Page):
         if d:
             self.settings.setValue("method/last_folder", d)
             self.ed_folder.setText(os.path.normpath(d))
+
+    def step_dialog_defaults(self, which: str, step: float = 0.1) -> tuple[str, str, str]:
+        """
+        S2: 默认充电起点 = 下限 + 步长（终点 = 上限），默认放电起点 = 上限 - 步长（终点 = 下限），
+        避免生成的首点与电位窗口界限重合导致 CHI 报错（eh == el）。
+        """
+        try:
+            up = float(self.ed_upper.text().strip())
+        except ValueError:
+            up = 3.0
+        try:
+            lo = float(self.ed_lower.text().strip())
+        except ValueError:
+            lo = 0.0
+
+        if which == "charge":
+            start = lo + step if (up > lo and lo + step < up) else lo
+            return fmt_num(start), fmt_num(up), fmt_num(step)
+        else:
+            start = up - step if (up > lo and up - step > lo) else up
+            return fmt_num(start), fmt_num(lo), fmt_num(step)
 
     def generate_points(self, which: str, start: float, end: float, step: float):
         pts = make_points(start, end, step)
@@ -650,15 +733,9 @@ class MethodPage(Page):
         return pts
 
     def _open_step_dialog(self, which: str):
-        up = self.ed_upper.text().strip()
-        lo = self.ed_lower.text().strip()
-        if which == "charge":
-            title = "生成充电阶梯电压点"
-            a_def, b_def = lo or "0", up or "3"
-        else:
-            title = "生成放电阶梯电压点"
-            a_def, b_def = up or "3", lo or "0"
-        dlg = _StepPointsDialog(title, a_def, b_def, "0.1", self)
+        title = "生成充电阶梯电压点" if which == "charge" else "生成放电阶梯电压点"
+        a_def, b_def, s_def = self.step_dialog_defaults(which, 0.1)
+        dlg = _StepPointsDialog(title, a_def, b_def, s_def, self)
         if dlg.exec_() != QtWidgets.QDialog.Accepted:
             return
         try:
@@ -704,7 +781,7 @@ class MethodPage(Page):
             self.tbl_cv.removeRow(r)
         self._invalidate_preview()
 
-    # ---------- 参数解析
+    # ---------- 参数解析（G3: 拒绝 NaN / Inf）
     @staticmethod
     def _parse_float(text: str, label: str, required: bool = True, default=None):
         s = text.strip()
@@ -713,9 +790,12 @@ class MethodPage(Page):
                 return None, f"请填写必填项：{label}。"
             return default, None
         try:
-            return float(s), None
+            val = float(s)
         except ValueError:
             return None, f"{label} 不是有效数字：{s!r}。"
+        if not math.isfinite(val):
+            return None, f"{label} 必须为有限数字（不能为 NaN 或 Inf）：{s!r}。"
+        return val, None
 
     @staticmethod
     def _parse_points_text(text: str, label: str) -> tuple[list[float], list[str]]:
@@ -725,9 +805,14 @@ class MethodPage(Page):
             if not s:
                 continue
             try:
-                pts.append(float(s))
+                val = float(s)
             except ValueError:
                 errs.append(f"{label} 第 {ln_no} 行不是有效数字：{s!r}。")
+                continue
+            if not math.isfinite(val):
+                errs.append(f"{label} 第 {ln_no} 行必须为有限数字（不能为 NaN 或 Inf）：{s!r}。")
+                continue
+            pts.append(val)
         return pts, errs
 
     def _collect_insitu_params(self):
@@ -747,7 +832,7 @@ class MethodPage(Page):
         if e: errors.append(e)
         f_low, e = self._parse_float(self.ed_f_low.text(), "频率下限 (Hz)", required=True)
         if e: errors.append(e)
-        amp_mv, e = self._parse_float(self.ed_amp_mv.text(), "交流振幅 (mV)", required=True)
+        amp_mv, e = self._parse_float(self.ed_amp_mv.text(), self.lb_amp.text(), required=True)
         if e: errors.append(e)
         qt, e = self._parse_float(self.ed_qt.text(), "测前静置 qt (s)", required=True)
         if e: errors.append(e)
@@ -794,17 +879,28 @@ class MethodPage(Page):
         if e: errors.append(e)
         lower, e = self._parse_float(self.ed_lower.text(), "下限电位 (V)", required=True)
         if e: errors.append(e)
-        start, e = self._parse_float(self.ed_cv_start.text(), "起始电位 (V)", required=False, default=None)
-        if e: errors.append(e)
-        end, e = self._parse_float(self.ed_cv_end.text(), "终止电位 (V)", required=False, default=None)
-        if e: errors.append(e)
+
+        is_chi = self.instrument == "chi"
+        from_ocp = self.sw_from_ocp.isChecked()
+        # M2: 东华开启从开路开始时忽略自定义起始电位；A2: 东华隐藏终止电位，沿用规则默认值
+        if not is_chi and from_ocp:
+            start = None
+        else:
+            start, e = self._parse_float(self.ed_cv_start.text(), "起始电位 (V)", required=False, default=None)
+            if e: errors.append(e)
+        if not is_chi:
+            end = None
+        else:
+            end, e = self._parse_float(self.ed_cv_end.text(), "终止电位 (V)", required=False, default=None)
+            if e: errors.append(e)
+
         qt, e = self._parse_float(self.ed_cv_qt.text(), "静置时间 qt (s)", required=True)
         if e: errors.append(e)
         si_mv, e = self._parse_float(self.ed_cv_si_mv.text(), "电位间隔 (mV)", required=True)
         if e: errors.append(e)
 
         folder = self.ed_folder.path()
-        if self.instrument == "chi" and not folder:
+        if is_chi and not folder:
             errors.append("请填写必填项：保存文件夹（用于 CHI 宏的 folder: 行）。")
 
         rates_cycles = []
@@ -813,6 +909,8 @@ class MethodPage(Page):
                 continue
             try:
                 rate_mv = float(r_txt)
+                if not math.isfinite(rate_mv):
+                    raise ValueError("non-finite")
             except ValueError:
                 errors.append(f"CV 表格第 {idx} 行扫速无效：{r_txt!r}。")
                 continue
@@ -833,7 +931,7 @@ class MethodPage(Page):
             start=start,
             end=end,
             rates_cycles=rates_cycles,
-            from_ocp=self.sw_from_ocp.isChecked(),
+            from_ocp=from_ocp,
             qt=qt,
             sample_interval=si_mv / 1000.0,
             folder=folder or r"C:\chi\data",
@@ -890,12 +988,28 @@ class MethodPage(Page):
         self._rendered_bytes = rendered
         self._last_steps = steps
         self._last_params = params
-        self._populate_preview_table(steps, params)
 
-        if warns:
-            self.warn_banner.show_message("<b>注意：</b>" + "<br>".join(warns), "warn")
+        n_split = cp_split_count(params) if (is_chi and not is_cv) else 1
+        self._populate_preview_table(steps, params, n_split=n_split)
 
-        # 汇总行
+        # M1: 原位 EIS 预览中固定给出黄色非阻断恒流时间提示
+        banner_notes = []
+        if not is_cv:
+            note = "辰华单步恒流最长 100000 s（27.8 h）；超时将按时间结束，后续 EIS 会把电池强行拉到目标电位。"
+            if params.capacity_mah is None:
+                note += " 建议填写容量，用于估算并自动拆分。"
+            if is_chi or params.capacity_mah is None:
+                banner_notes.append(note)
+            if is_chi and n_split > 1:
+                banner_notes.append(
+                    f"已按容量自动拆分：每个恒流步拆成 {n_split} 段（第 2 段起文件名加 _2…_{n_split} 后缀）。"
+                )
+        banner_notes.extend(warns)
+
+        if banner_notes:
+            self.warn_banner.show_message("<b>注意：</b>" + "<br>".join(banner_notes), "warn")
+
+        # 汇总行（G7: 原位 EIS 显示建议“初始段数”）
         if is_cv:
             n_cv = sum(1 for s in steps if s.kind == "cv")
             summary = f"预览就绪：共 {len(steps)} 步（{n_cv} 个扫速）"
@@ -903,9 +1017,12 @@ class MethodPage(Page):
             n_eis = sum(1 for s in steps if s.kind == "eis")
             n_cp = sum(1 for s in steps if s.kind == "cp")
             summary = f"预览就绪：共 {len(steps)} 步（{n_eis} 次 EIS，{n_cp} 次恒流）"
+            if is_chi and n_split > 1:
+                summary += f"；每个恒流步拆成 {n_split} 段"
             if params.capacity_mah is not None:
                 est = estimate_max_cp_time(params.capacity_mah, params.current)
                 summary += f"；单段完整充放电预估最长 {est:.0f} s（{est / 3600:.2f} h）"
+            summary += f"；导入数据时『初始段数』应填 {initial_eis_count(params)}"
         self.lb_summary.setText(summary)
         self.bt_save.setEnabled(True)
 
@@ -913,7 +1030,7 @@ class MethodPage(Page):
         self.status.emit(f"方法生成器：{summary}")
         return True
 
-    def _populate_preview_table(self, steps, params):
+    def _populate_preview_table(self, steps, params, n_split: int = 1):
         is_chi = self.instrument == "chi"
         self.tbl_preview.setRowCount(len(steps))
         self.tbl_preview.setColumnHidden(3, not is_chi)
@@ -931,6 +1048,8 @@ class MethodPage(Page):
                 cmp_sym = "≥" if st.direction == "C" else "≤"
                 phase_tag = "化成 · " if st.phase == "formation" else ""
                 desc = f"{phase_tag}{fmt_num(params.current * 1000)} mA，截止 {cmp_sym} {fmt_num(st.target)} V"
+                if is_chi and n_split > 1:
+                    desc += f"（拆成 {n_split} 段）"
             elif st.kind == "lsv":
                 kind_txt = "LSV"
                 volt_txt = f"OCP → {fmt_num(st.target)} V"

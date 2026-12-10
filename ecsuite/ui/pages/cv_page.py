@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CV 分段导出页（支持东华 xlsx/xls/txt/csv 与辰华 CHI txt）。"""
+"""CV 分段导出页（支持东华 xlsx/xls/txt/csv 与辰华 CHI 单/多文件 txt）。"""
 import os
 from pathlib import Path
 
@@ -15,7 +15,7 @@ CHI_EXTS = (".txt",)
 
 
 class CVPage(Page):
-    send_to_diffusion = QtCore.pyqtSignal(str, object)        # (segment_extrema.xlsx 路径, scan_rate 或 None)
+    send_to_diffusion = QtCore.pyqtSignal(str, object)        # (segment_extrema.xlsx 路径, scan_rate 或 dict)
     request_switch_instrument = QtCore.pyqtSignal(str)
 
     def __init__(self, settings, instrument="donghua"):
@@ -27,6 +27,7 @@ class CVPage(Page):
         self.worker = None
         self.last_zip = None
         self.last_scan_rate = None
+        self.last_diffusion_info = None
 
         self.banner = Banner()
         self.body.addWidget(self.banner)
@@ -54,7 +55,7 @@ class CVPage(Page):
         card = Card("选项")
         self.sw_figs = Switch("生成每个 Segment 的 CV 图（figures）", True)
         card.add(self.sw_figs)
-        card.add(muted("导出的 ZIP 与源文件同名，包含 datas/、figures/（可选）和 segment_extrema.xlsx"))
+        card.add(muted("导出的 ZIP 包含 datas/、figures/（可选）和 segment_extrema.xlsx；辰华模式可一次选择多个不同扫速的 txt 合并导出"))
         self.body.addWidget(card)
 
         # 运行
@@ -81,11 +82,12 @@ class CVPage(Page):
         self.instrument = normalize_instrument(name)
         if self.instrument == "chi":
             self.lb_desc.setText(
-                "读取辰华（CHI）导出的循环伏安（.txt），自动按拐点分圈导出 txt，并汇总每圈峰电流与扫速。"
+                "读取辰华（CHI）导出的循环伏安（.txt），支持单文件或一次选择多个不同扫速文件合并，"
+                "自动按拐点分圈导出 txt，并汇总每圈峰电流与扫速。"
             )
             self.lb_in.setText("CHI CV 文件")
             self.ed_xlsx.exts = CHI_EXTS
-            self.ed_xlsx.setPlaceholderText("辰华工作站导出的 CV 数据（.txt，单个文件为一次 CV 测试）")
+            self.ed_xlsx.setPlaceholderText("辰华 CV 数据（.txt，可多选不同扫速文件，用分号分隔）")
         else:
             self.lb_desc.setText(
                 "读取东华工作站导出的循环伏安（Multiple CV）数据（.xlsx / .xls / .txt / .csv），"
@@ -95,23 +97,41 @@ class CVPage(Page):
             self.ed_xlsx.exts = DONGHUA_EXTS
             self.ed_xlsx.setPlaceholderText("东华工作站导出的 CV 数据（.xlsx / .xls / .txt / .csv）")
 
-    # ---------- 选择
+    # ---------- 选择与多文件解析
+    def set_input_files(self, paths):
+        """设置一个或多个输入文件路径（多个文件用 '; ' 分隔，供多扫速 CHI CV 合并使用）。"""
+        normed = [os.path.normpath(str(p)) for p in paths if str(p).strip()]
+        self.ed_xlsx.setText("; ".join(normed))
+
+    def _resolve_input_files(self) -> list[str]:
+        raw = self.ed_xlsx.text().strip()
+        if not raw:
+            return []
+        # 若整体本身是一个存在的文件路径，直接作为单文件（兼容路径中偶然含分号）
+        single = raw.strip('"')
+        if os.path.isfile(single):
+            return [single]
+        parts = [p.strip().strip('"') for p in raw.split(";") if p.strip()]
+        return parts
+
     def _auto_out(self, text):
-        p = self.ed_xlsx.path()
-        if getattr(self, "_out_auto", False) and os.path.isfile(p):
-            self.ed_out.setText(os.path.dirname(p))
+        files = self._resolve_input_files()
+        if getattr(self, "_out_auto", False) and files and os.path.isfile(files[0]):
+            self.ed_out.setText(os.path.dirname(files[0]))
 
     def _pick_file(self):
-        start = os.path.dirname(self.ed_xlsx.path()) or self.settings.value("cv/last_dir", "")
+        files = self._resolve_input_files()
+        start = (os.path.dirname(files[0]) if files else "") or self.settings.value("cv/last_dir", "")
         if self.instrument == "chi":
             filt = "辰华 CV 文件 (*.txt);;所有文件 (*.*)"
-            title = "选择辰华 CV 文件"
+            ps, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "选择一个或多个辰华 CV 文件", start, filt)
+            if ps:
+                self.set_input_files(ps)
         else:
             filt = "东华 CV 文件 (*.xlsx *.xls *.txt *.csv);;所有文件 (*.*)"
-            title = "选择 CV 数据文件"
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, title, start, filt)
-        if p:
-            self.ed_xlsx.setText(os.path.normpath(p))
+            p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "选择 CV 数据文件", start, filt)
+            if p:
+                self.ed_xlsx.setText(os.path.normpath(p))
 
     def _pick_out(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择输出文件夹", self.ed_out.path())
@@ -123,34 +143,48 @@ class CVPage(Page):
     def run(self):
         if self.worker and self.worker.isRunning():
             return
-        src, out_dir = self.ed_xlsx.path(), self.ed_out.path()
-        if not src:
+        files = self._resolve_input_files()
+        out_dir = self.ed_out.path()
+        if not files:
             return Msg.warn(self, "请先选择 CV 数据文件")
-        if not os.path.isfile(src):
-            return Msg.warn(self, f"文件不存在：{src}")
+        missing = [f for f in files if not os.path.isfile(f)]
+        if missing:
+            return Msg.warn(self, f"文件不存在：{missing[0]}")
         if not out_dir:
             return Msg.warn(self, "请先选择输出文件夹")
 
         from ...core import readers
-        try:
-            fmt = readers.detect_format(src)
-        except Exception as e:
-            return Msg.error(self, f"读取文件失败：{e}")
+        fmts = []
+        for f in files:
+            try:
+                fmt = readers.detect_format(f)
+            except Exception as e:
+                return Msg.error(self, f"读取文件失败（{Path(f).name}）：{e}")
+            if fmt == "unknown":
+                return Msg.error(
+                    self,
+                    f"无法识别文件格式：{Path(f).name}\n请确认该文件是东华或辰华工作站导出的 CV 数据。",
+                )
+            fmts.append(fmt)
 
-        if fmt == "unknown":
-            return Msg.error(
-                self,
-                f"无法识别文件格式：{Path(src).name}\n请确认该文件是东华或辰华工作站导出的 CV 数据。",
-            )
-        if fmt != self.instrument:
-            target_label = instrument_label(fmt)
-            if not Msg.ask_switch(self, f"这像是{target_label}数据，要切换到{target_label}吗？"):
-                return
-            self.request_switch_instrument.emit(fmt)
+        if len(files) > 1:
+            if any(fmt != "chi" for fmt in fmts):
+                return Msg.error(self, "多文件合并仅支持辰华（CHI）CV 文本文件，请检查所选文件。")
+            if self.instrument != "chi":
+                if not Msg.ask_switch(self, "所选文件像是辰华数据，要切换到辰华吗？"):
+                    return
+                self.request_switch_instrument.emit("chi")
+        else:
+            fmt = fmts[0]
+            if fmt != self.instrument:
+                target_label = instrument_label(fmt)
+                if not Msg.ask_switch(self, f"这像是{target_label}数据，要切换到{target_label}吗？"):
+                    return
+                self.request_switch_instrument.emit(fmt)
 
         figs = self.sw_figs.isChecked()
         self.settings.setValue("cv/out_dir", out_dir)
-        self.settings.setValue("cv/last_dir", os.path.dirname(src))
+        self.settings.setValue("cv/last_dir", os.path.dirname(files[0]))
         self.settings.setValue("cv/figs", figs)
 
         self.banner.hide()
@@ -162,7 +196,9 @@ class CVPage(Page):
 
         def job(log, progress, should_stop):
             from ...core import cv
-            return cv.export_cv_zip(src, out_dir, figs, log, progress)
+            if len(files) > 1:
+                return cv.export_chi_cv_multi_zip(files, out_dir, figs, log, progress)
+            return cv.export_cv_zip(files[0], out_dir, figs, log, progress)
 
         self.worker = FuncWorker(job, self, quiet_errors=(ValueError,))
         self.worker.log.connect(self.log.append)
@@ -175,10 +211,23 @@ class CVPage(Page):
     def _done(self, res):
         self.last_zip = res["zip_path"]
         self.last_scan_rate = res.get("scan_rate")
+        if res.get("diffusion_v") and res.get("diffusion_seg"):
+            self.last_diffusion_info = {
+                "v_text": res["diffusion_v"],
+                "seg_text": res["diffusion_seg"],
+            }
+        else:
+            self.last_diffusion_info = self.last_scan_rate
+
         self.pbar.setRange(0, 1); self.pbar.setValue(1)
         self.status.emit(f"CV 分段：完成，共 {res['segments']} 个 Segment")
         self.notify.emit("CV 分段完成", f"共 {res['segments']} 个 Segment，已保存 {os.path.basename(res['zip_path'])}", True)
-        extra = f"（扫速 {self.last_scan_rate:g} V/s）" if self.last_scan_rate is not None else ""
+        if res.get("file_groups"):
+            extra = f"（已合并 {len(res['file_groups'])} 个扫速文件）"
+        elif self.last_scan_rate is not None:
+            extra = f"（扫速 {self.last_scan_rate:g} V/s）"
+        else:
+            extra = ""
         self.banner.show_message(
             f"<b>处理完成</b>：共 {res['segments']} 个 Segment{extra}，已保存到 {res['zip_path']}", "success",
             [("用此结果计算扩散系数 →", self._to_diffusion),
@@ -202,4 +251,4 @@ class CVPage(Page):
         except Exception as e:
             return Msg.error(self, f"取出 segment_extrema.xlsx 失败：{e}")
         self.log.append(f"已取出：{p}")
-        self.send_to_diffusion.emit(p, self.last_scan_rate)
+        self.send_to_diffusion.emit(p, self.last_diffusion_info)
