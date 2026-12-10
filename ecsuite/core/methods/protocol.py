@@ -3,16 +3,18 @@
 原位 EIS 与多扫速 CV 实验流程的数据模型、步骤生成与参数校验（与具体仪器无关）。
 
 电池类型与方向规则：
-- CATHODE（正极半电池）：先充后放；化成 充→上限 后 放→下限；步进 先充电(递增) 后放电(递减)；CV 从下限起扫 pn=p
-- ANODE（负极半电池）：  先放后充；化成 放→下限 后 充→上限；步进 先放电(递减) 后充电(递增)；CV 从上限起扫 pn=n
-- FULL（全电池）：      与正极半电池相同
+- CATHODE（正极半电池）：先充后放；化成 充→上限 后 放→下限；步进 先充电(递增) 后放电(递减)；CV 从下限开始向上扫 pn=p
+- ANODE（负极半电池）：  先放后充；化成 放→下限 后 充→上限；步进 先放电(递减) 后充电(递增)；CV 从上限开始向下扫 pn=n
+- FULL（全电池）：      与正极半电池相同（电位为全电池电压，无参比电极）
 """
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
 import math
-import re
 from typing import Optional
+
+CHI_DEFAULT_CP_TIME_LIMIT = 100000.0
+DONGHUA_DEFAULT_CP_TIME_LIMIT = 720000.0
 
 
 class CellType(str, Enum):
@@ -33,17 +35,15 @@ DEFAULT_CV_RATES_CYCLES: tuple[tuple[float, int], ...] = (
 
 def fmt_num(x: float) -> str:
     """
-    紧凑数值格式化：无多余尾随零，绝对值 >= 1e-6 时不使用科学计数法。
-    示例：0.000045 -> "0.000045"，4.5 -> "4.5"，100000.0 -> "100000"，5e-7 -> "5e-7"。
+    定点紧凑数值格式化：不使用科学计数法，最多保留 10 位小数，去除多余尾随零。
+    示例：0.000045 -> "0.000045"，4.5 -> "4.5"，100000.0 -> "100000"，1e-7 -> "0.0000001"。
     """
-    if x == 0:
+    xf = float(x)
+    if not math.isfinite(xf):
+        raise ValueError(f"数值必须为有限实数，不能为 {x!r}。")
+    if xf == 0.0:
         return "0"
-    ax = abs(x)
-    if ax < 1e-6:
-        s = f"{x:.12g}"
-        return re.sub(r"e([+-])0+(\d)", r"e\1\2", s)
-    d = Decimal(f"{x:.12g}")
-    s = format(d.normalize(), "f")
+    s = f"{xf:.10f}"
     if "." in s:
         s = s.rstrip("0").rstrip(".")
     return "0" if s in ("-0", "") else s
@@ -54,8 +54,10 @@ def format_rate_mv(v_v_per_s: float) -> str:
     return fmt_num(v_v_per_s * 1000.0).replace(".", "p")
 
 
-def _voltage_mv(v: float) -> int:
-    return int(round(float(v) * 1000.0))
+def _voltage_mv_tag(v: float) -> str:
+    """将电压（V）转为 mV 标签，负电位前加 N（如 -0.5 V -> 'N500'，2.5 V -> '2500'）。"""
+    mv = int(round(float(v) * 1000.0))
+    return f"N{abs(mv)}" if mv < 0 else str(mv)
 
 
 def make_points(a: float, b: float, step: float) -> list[float]:
@@ -107,9 +109,9 @@ class InsituParams:
     amp: float = 0.005                           # 交流振幅（V）
     pts_per_decade: int = 10
     qt: float = 0                                # EIS 前静置/延迟时间（s）
-    cp_time_limit: float = 100000                # 单步恒流最大时间（s）
+    cp_time_limit: float = CHI_DEFAULT_CP_TIME_LIMIT  # 单步恒流最大时间（s）
     cp_interval: float = 10                      # 恒流采样间隔（s）
-    capacity_mah: Optional[float] = None         # 可选：电池容量（mAh），用于预估恒流时间
+    capacity_mah: Optional[float] = None         # 可选：电池容量（mAh），用于预估恒流时间与 CHI 自动拆分
     folder: str = r"C:\chi\data"
 
     def __post_init__(self):
@@ -161,10 +163,45 @@ def estimate_max_cp_time(capacity_mah: float, current_a: float) -> float:
     return float(capacity_mah) * 3.6 / float(current_a)
 
 
+def cp_split_count(p: InsituParams) -> int:
+    """计算单个恒流步在给定容量和 cp_time_limit 下需拆分的连续块数（>= 1）。"""
+    if (
+        p.capacity_mah is not None
+        and math.isfinite(p.capacity_mah)
+        and p.capacity_mah > 0
+        and math.isfinite(p.current)
+        and p.current > 0
+        and math.isfinite(p.cp_time_limit)
+        and p.cp_time_limit > 0
+    ):
+        est = estimate_max_cp_time(p.capacity_mah, p.current)
+        return max(1, math.ceil(est / p.cp_time_limit))
+    return 1
+
+
+def initial_eis_count(p: InsituParams) -> int:
+    """返回第一段阶梯 EIS 之前的初始 EIS 总条数（开路 EIS + 化成 EIS），供导入时填写“初始段数”。"""
+    n = max(0, int(p.n_ocp_eis))
+    if p.do_formation:
+        if p.formation_eis == "ocp":
+            n += 1
+        elif p.formation_eis == "cutoff":
+            n += 2
+    return n
+
+
 def insitu_warnings(p: InsituParams) -> list[str]:
-    """返回原位 EIS 参数的非阻断提示（如预估恒流时间超过 cp_time_limit）。"""
+    """返回原位 EIS 参数的非阻断提示（容量超时、两段阶梯衔接、不化成时首点方向等）。"""
     warns: list[str] = []
-    if p.capacity_mah is not None and p.capacity_mah > 0 and p.current > 0:
+    if (
+        p.capacity_mah is not None
+        and math.isfinite(p.capacity_mah)
+        and p.capacity_mah > 0
+        and math.isfinite(p.current)
+        and p.current > 0
+        and math.isfinite(p.cp_time_limit)
+        and p.cp_time_limit > 0
+    ):
         est = estimate_max_cp_time(p.capacity_mah, p.current)
         if est > p.cp_time_limit:
             warns.append(
@@ -172,12 +209,75 @@ def insitu_warnings(p: InsituParams) -> list[str]:
                 f"单段完整充放电约需 {est:.0f} s，超过恒流时间上限 {fmt_num(p.cp_time_limit)} s，"
                 f"可能导致化成或步进提前截止。"
             )
+
+    eps = 1e-9
+    # G2: 两段阶梯列表衔接检查
+    if p.charge_points and p.discharge_points:
+        if all(math.isfinite(v) for v in p.charge_points) and all(math.isfinite(v) for v in p.discharge_points):
+            if p.cell_type == CellType.ANODE:
+                # 先放后充：充电首点低于放电末点时，充电恒流会立即满足并将电池强拉至目标电位
+                if p.charge_points[0] < p.discharge_points[-1] - eps:
+                    warns.append(
+                        f"第二段（充电）首点 {fmt_num(p.charge_points[0])} V 低于第一段（放电）末点 "
+                        f"{fmt_num(p.discharge_points[-1])} V，恒流步可能立即满足并跳过该段充放电。"
+                    )
+            else:
+                # 先充后放：放电首点高于充电末点时同理
+                if p.discharge_points[0] > p.charge_points[-1] + eps:
+                    warns.append(
+                        f"第二段（放电）首点 {fmt_num(p.discharge_points[0])} V 高于第一段（充电）末点 "
+                        f"{fmt_num(p.charge_points[-1])} V，恒流步可能立即满足并导致后续 EIS 强行极化。"
+                    )
+
+    # G2: 关闭化成时，提醒首点需位于开路电位的前进方向上
+    if not p.do_formation:
+        if p.cell_type == CellType.ANODE:
+            warns.append("已关闭化成循环：请确保首个放电阶梯点低于电池当前开路电位（OCP），否则第一步恒流会立即结束。")
+        else:
+            warns.append("已关闭化成循环：请确保首个充电阶梯点高于电池当前开路电位（OCP），否则第一步恒流会立即结束。")
+
     return warns
+
+
+def _is_finite_num(v) -> bool:
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
 
 
 def validate_insitu(p: InsituParams, warnings: Optional[list[str]] = None) -> list[str]:
     """校验原位 EIS 通用参数，返回中文错误信息列表（空列表表示通过）。"""
     errors: list[str] = []
+
+    scalar_checks = [
+        ("上限电位", p.upper),
+        ("下限电位", p.lower),
+        ("恒流电流", p.current),
+        ("高频", p.f_high),
+        ("低频", p.f_low),
+        ("交流振幅", p.amp),
+        ("静置/延迟时间", p.qt),
+        ("恒流时间上限", p.cp_time_limit),
+        ("恒流采样间隔", p.cp_interval),
+    ]
+    if p.capacity_mah is not None:
+        scalar_checks.append(("电池容量", p.capacity_mah))
+
+    non_finite_found = False
+    for name, val in scalar_checks:
+        if not _is_finite_num(val):
+            errors.append(f"{name} 必须为有限数值（不能为 NaN 或 Inf）。")
+            non_finite_found = True
+
+    for label, pts in (("充电取点", p.charge_points), ("放电取点", p.discharge_points)):
+        bad_pts = [v for v in pts if not _is_finite_num(v)]
+        if bad_pts:
+            errors.append(f"{label}包含非有限数值（NaN/Inf）：{bad_pts}。")
+            non_finite_found = True
+
+    if non_finite_found:
+        return errors
 
     if p.upper <= p.lower:
         errors.append(f"上限电位（{p.upper} V）必须大于下限电位（{p.lower} V）。")
@@ -235,6 +335,27 @@ def validate_cv(p: CVParams) -> list[str]:
     """校验多扫速 CV 通用参数，返回中文错误信息列表（空列表表示通过）。"""
     errors: list[str] = []
     eps = 1e-9
+
+    non_finite_found = False
+    for name, val in (
+        ("上限电位", p.upper),
+        ("下限电位", p.lower),
+        ("起始电位", p.start),
+        ("终止电位", p.end),
+        ("静置时间", p.qt),
+        ("电位采样间隔", p.sample_interval),
+    ):
+        if not _is_finite_num(val):
+            errors.append(f"{name} 必须为有限数值（不能为 NaN 或 Inf）。")
+            non_finite_found = True
+
+    for idx, (rate, _) in enumerate(p.rates_cycles, start=1):
+        if not _is_finite_num(rate):
+            errors.append(f"第 {idx} 组扫速必须为有限数值（不能为 NaN 或 Inf）。")
+            non_finite_found = True
+
+    if non_finite_found:
+        return errors
 
     if p.upper <= p.lower:
         errors.append(f"上限电位（{p.upper} V）必须大于下限电位（{p.lower} V）。")
@@ -329,7 +450,7 @@ def build_insitu_steps(p: InsituParams) -> list[Step]:
             formation_legs = [("C", p.upper), ("D", p.lower)]
 
         for d, target_v in formation_legs:
-            tag = f"F{d}{_voltage_mv(target_v)}"
+            tag = f"F{d}{_voltage_mv_tag(target_v)}"
             _add_cp(d, target_v, tag, "formation")
             if p.formation_eis == "cutoff":
                 _add_eis(d, target_v, tag, "formation")
@@ -345,7 +466,7 @@ def build_insitu_steps(p: InsituParams) -> list[Step]:
 
     for phase_name, d, pts in stepping:
         for v in pts:
-            tag = f"{d}{_voltage_mv(v)}"
+            tag = f"{d}{_voltage_mv_tag(v)}"
             _add_cp(d, v, tag, phase_name)
             _add_eis(d, v, tag, phase_name)
 
@@ -357,16 +478,28 @@ def build_cv_steps(p: CVParams) -> list[Step]:
     构建多扫速 CV 实验步骤序列：
     - 若 from_ocp 为 True：先加一条预扫描 LSV（CV00_OCP，OCP → start）；
     - 随后按 rates_cycles 生成各扫速 CV（CV01_0p1, CV02_0p2, ...）。
+
+    东华 Multiple CV 顶点规则（M2）：
+    - from_ocp=True 或 start 等于默认起始界限时：vertex1 = 起始界限，vertex2 = 另一界限；
+    - from_ocp=False 且 start 严格位于 (lower, upper) 内部时：
+      vertex1 = 首扫方向远端界限（正极/全电池 → upper；负极 → lower），vertex2 = 另一界限，
+      保证首扫方向与电池类型及 CHI 完全一致。
     """
     steps: list[Step] = []
     if p.cell_type == CellType.ANODE:
         pn = "n"
         direction = "D"
-        vertex1, vertex2 = p.upper, p.lower
+        default_start, far_limit = p.upper, p.lower
     else:
         pn = "p"
         direction = "C"
-        vertex1, vertex2 = p.lower, p.upper
+        default_start, far_limit = p.lower, p.upper
+
+    eps = 1e-9
+    if not p.from_ocp and (p.lower + eps < p.start < p.upper - eps):
+        vertex1, vertex2 = far_limit, default_start
+    else:
+        vertex1, vertex2 = default_start, far_limit
 
     if p.from_ocp and p.rates_cycles:
         first_rate = p.rates_cycles[0][0]

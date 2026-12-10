@@ -236,7 +236,9 @@ def render_cv_xml(steps: list[Step], p: CVParams) -> bytes:
             _set_ui_param(node, id_init_vs, "vs OC")
             _set_ui_param(node, id_init_use, "最初电位(V)")
         else:
-            _set_ui_param(node, id_init_v, fmt_num(p.start))
+            # 当 from_ocp=True 时后续步忽略自定义 start，填 vertex1；from_ocp=False 时填 p.start
+            init_val = v1 if p.from_ocp else p.start
+            _set_ui_param(node, id_init_v, fmt_num(init_val))
             _set_ui_param(node, id_init_vs, "vs Ref")
             if idx == 0 and abs(p.start - v1) > 1e-9:
                 _set_ui_param(node, id_init_use, "最初电位(V)")
