@@ -30,6 +30,11 @@ def selftest(report_path):
         from ecsuite import __version__
         from ecsuite.core import pipeline, drt_core, origin_export
         from ecsuite.core.drt_options import DRTParams
+        from ecsuite.core.methods import (
+            CVParams, CellType, InsituParams,
+            build_cv_steps, build_insitu_steps, chi_macro, donghua_xml,
+        )
+        import xml.etree.ElementTree as ET
 
         f = np.logspace(5, -1, 25)
         w = 2 * np.pi * f
@@ -50,10 +55,33 @@ def selftest(report_path):
             need = ["03_DRT/summary/DRT_map.png", "03_DRT/summary/DRT_all.xlsx",
                     f"03_DRT/{origin_export.FOLDER}/{origin_export.SCRIPT_NAME}", "01_EIS分段/summary.csv"]
             missing = [n for n in need if not any(x.endswith(n) for x in names)]
-            ok = len(res["ok"]) == 7 and not res["failed"] and not missing
+
+            # A7: 自检同步验证方法生成器（CHI 宏 + 东华 XML 模板加载）
+            p_is = InsituParams(
+                cell_type=CellType.CATHODE, upper=4.3, lower=2.5, current=1e-4,
+                charge_points=[3.5, 4.3], discharge_points=[3.5, 2.5], folder=r"C:\chi\selftest",
+            )
+            p_cv = CVParams(cell_type=CellType.ANODE, upper=2.0, lower=0.01, folder=r"C:\chi\selftest")
+            chi_is = chi_macro.render_insitu(build_insitu_steps(p_is), p_is)
+            chi_cv = chi_macro.render_cv(build_cv_steps(p_cv), p_cv)
+            dh_is = donghua_xml.render_insitu_xml(build_insitu_steps(p_is), p_is)
+            dh_cv = donghua_xml.render_cv_xml(build_cv_steps(p_cv), p_cv)
+            ET.fromstring(dh_is)
+            ET.fromstring(dh_cv)
+            methods_ok = (
+                chi_is.endswith("end\r\n") and chi_cv.endswith("end\r\n")
+                and len(dh_is) > 1000 and len(dh_cv) > 1000
+            )
+            lines.append(
+                f"methods={'ok' if methods_ok else 'failed'} "
+                f"(chi_insitu={len(chi_is)}B, chi_cv={len(chi_cv)}B, "
+                f"dh_insitu={len(dh_is)}B, dh_cv={len(dh_cv)}B)"
+            )
+
+            ok = len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
-                        f"files={len(names)}  missing={missing}")
+                        f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())

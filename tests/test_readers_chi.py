@@ -371,6 +371,100 @@ def test_load_chi_eis_folder_fallback_ordering_and_monotonic_groups(tmp_path):
     assert [s.sheet for s in segs2] == ["eis_1.txt", "eis_2.txt", "eis_10.txt"]
 
 
+# ------------------------------------------------------------------ Task C 回归测试（G1 / G5 / G7）
+def test_g1_cv_rejects_eis_file_and_skips_bad_block(tmp_path):
+    # 把原位 EIS 文件送进 CV 解析器 → 必须报明确的中文错误，不得静默导出
+    eis_txt = _write_donghua_eis_text(tmp_path / "eis_as_cv.txt")
+    with pytest.raises(ValueError, match="未找到 E/I 两列"):
+        cv.read_donghua_cv_segments(eis_txt, log_fn=lambda *_: None)
+    with pytest.raises(ValueError, match="未找到 E/I 两列"):
+        cv.parse_one_excel(eis_txt, tmp_path / "out_bad", make_figures=False, log_fn=lambda *_: None)
+
+    # 单个文件里混入 1 个无 E/I 表头的坏块 + 2 个正常 CV 块 → 跳过坏块并写日志
+    mixed = tmp_path / "mixed.txt"
+    mixed.write_bytes((
+        "Segment1(控制电位EIS)\r\n"
+        "Freq(Hz),Zre(Ω),Zim(Ω),E(V)\r\n"
+        "1000,10,-5,3.5\r\n"
+        "Segment2(循环伏安法(Multiple CV))\r\n"
+        "E(V),I(A)\r\n"
+        "2.5,0.001\r\n3.0,0.002\r\n"
+        "Segment3(循环伏安法(Multiple CV))\r\n"
+        "E(V),I(A)\r\n"
+        "2.5,-0.001\r\n3.0,-0.002\r\n"
+    ).encode("utf-8"))
+    logs = []
+    segs = cv.read_donghua_cv_segments(mixed, log_fn=logs.append)
+    assert [n for n, _ in segs] == [2, 3]
+    assert any("跳过 Segment1" in m for m in logs)
+
+
+def test_g5_negative_potential_tag_roundtrip(tmp_path):
+    from ecsuite.core.methods import CellType, InsituParams, build_insitu_steps
+
+    p = InsituParams(
+        cell_type=CellType.CATHODE,
+        upper=0.5,
+        lower=-0.5,
+        current=1e-4,
+        charge_points=[-0.1, 0.5],
+        discharge_points=[0.2, -0.5],
+        formation_eis="cutoff",
+        n_ocp_eis=1,
+    )
+    steps = build_insitu_steps(p)
+    folder = tmp_path / "neg_eis"
+    folder.mkdir()
+    for st in steps:
+        if st.kind == "eis":
+            init_e = 0.05 if st.target is None else st.target
+            _write_chi_eis(folder / f"{st.filename}.txt", init_e=init_e)
+        elif st.kind == "cp":
+            # 同时放入拆分的 _2 后缀恒流文件，验证导入器正常跳过
+            for suf in ("", "_2"):
+                (folder / f"{st.filename}{suf}.txt").write_text(
+                    "Oct. 28, 2024   10:00:00\nChronopotentiometry\nInstrument Model: CHI604E\n",
+                    encoding="utf-8",
+                )
+
+    segs = chi_io.load_chi_eis_folder(folder, log_fn=lambda *_: None)
+    assert [(s.sheet, s.voltage, s.group) for s in segs] == [
+        ("E01_OCP.txt", pytest.approx(0.05), "initial"),
+        ("E03_FC500.txt", pytest.approx(0.5), "initial"),
+        ("E05_FDN500.txt", pytest.approx(-0.5), "initial"),
+        ("E07_CN100.txt", pytest.approx(-0.1), "charge"),
+        ("E09_C500.txt", pytest.approx(0.5), "charge"),
+        ("E11_D200.txt", pytest.approx(0.2), "discharge"),
+        ("E13_DN500.txt", pytest.approx(-0.5), "discharge"),
+    ]
+
+
+def test_g7_chi_folder_keyword_fallback_grouping(tmp_path):
+    folder = tmp_path / "legacy_names"
+    folder.mkdir()
+    # 文件名无 E{nn}_TAG，故意按字母序与时间序不同，检查按表头时间排序 + 关键词分组（discharge 优先于 charge）
+    files = [
+        ("ocp-eis-1.txt", "Oct. 28, 2024   10:00:00", 2.95),
+        ("discharge-eis1.txt", "Oct. 28, 2024   10:10:00", 1.50),
+        ("dis_02.txt", "Oct. 28, 2024   10:20:00", 0.50),
+        ("charge-eis1.txt", "Oct. 28, 2024   10:30:00", 1.20),
+        ("chg_02.txt", "Oct. 28, 2024   10:40:00", 2.80),
+    ]
+    for name, dt, v in files:
+        _write_chi_eis(folder / name, date_str=dt, init_e=v)
+
+    logs = []
+    segs = chi_io.load_chi_eis_folder(folder, initial_count=2, log_fn=logs.append)
+    assert [(s.sheet, s.group) for s in segs] == [
+        ("ocp-eis-1.txt", "initial"),
+        ("discharge-eis1.txt", "discharge"),
+        ("dis_02.txt", "discharge"),
+        ("charge-eis1.txt", "charge"),
+        ("chg_02.txt", "charge"),
+    ]
+    assert any("文件名关键词" in m for m in logs)
+
+
 # ------------------------------------------------------------------ 真实样本测试（需 ECSUITE_SAMPLES）
 def _samples_dir() -> Path:
     env = os.environ.get("ECSUITE_SAMPLES")
