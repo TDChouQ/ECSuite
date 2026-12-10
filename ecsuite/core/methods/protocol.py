@@ -207,7 +207,8 @@ def insitu_warnings(p: InsituParams) -> list[str]:
             warns.append(
                 f"按容量 {fmt_num(p.capacity_mah)} mAh、电流 {fmt_num(p.current)} A 估算，"
                 f"单段完整充放电约需 {est:.0f} s，超过恒流时间上限 {fmt_num(p.cp_time_limit)} s，"
-                f"可能导致化成或步进提前截止。"
+                f"辰华宏会把每个恒流步自动拆成 {math.ceil(est / p.cp_time_limit)} 段；"
+                f"东华请把恒流时间上限调大到 {math.ceil(est)} s 以上。"
             )
 
     eps = 1e-9
