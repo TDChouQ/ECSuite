@@ -46,7 +46,7 @@ _DATE_FORMATS = (
 )
 
 _E_ORDER_RE = re.compile(r"^E(\d+)_", re.IGNORECASE)
-_TAG_RE = re.compile(r"^(?:E\d+_)?(OCP|(FD|FC|D|C)(\d+))$", re.IGNORECASE)
+_TAG_RE = re.compile(r"^(?:E\d+_)?(OCP|(FD|FC|D|C)(N?)(\d+))$", re.IGNORECASE)
 _NATURAL_RE = re.compile(r"(\d+)")
 
 
@@ -331,7 +331,7 @@ def chi_cv_to_segments(path, log_fn=print) -> tuple[dict, list[tuple[int, pd.Dat
 def _parse_eis_tag(stem: str) -> tuple[Optional[str], Optional[float], Optional[str]]:
     """
     解析文件名中的电位/分组标签，返回 (tag_kind, voltage_or_None, group_or_None)。
-    支持：E01_OCP、E04_FD2500、E06_FC4500、E10_C3000、E30_D4000（或不含 E{nn}_ 前缀）。
+    支持正/负电位：E01_OCP、E04_FD2500、E06_FC4500、E10_C3000、E30_D4000、E12_DN500、E04_FCN100。
     """
     m = _TAG_RE.match(stem)
     if not m:
@@ -340,8 +340,9 @@ def _parse_eis_tag(stem: str) -> tuple[Optional[str], Optional[float], Optional[
     if full_tag == "OCP":
         return "OCP", None, "initial"
     prefix = m.group(2).upper()
-    mv = int(m.group(3))
-    v = mv / 1000.0
+    is_neg = bool(m.group(3))
+    mv = int(m.group(4))
+    v = (-mv if is_neg else mv) / 1000.0
     if prefix in ("FD", "FC"):
         return prefix, v, "initial"
     if prefix == "D":
@@ -349,6 +350,18 @@ def _parse_eis_tag(stem: str) -> tuple[Optional[str], Optional[float], Optional[
     if prefix == "C":
         return "C", v, "charge"
     return None, None, None
+
+
+def _keyword_group(stem: str) -> Optional[str]:
+    """无标准 E{nn}_TAG 时按文件名关键词推断分组（先判断 discharge/dis，再判断 charge/chg）。"""
+    low = stem.lower()
+    if "ocp" in low:
+        return "initial"
+    if "discharge" in low or "dis" in low:
+        return "discharge"
+    if "charge" in low or "chg" in low:
+        return "charge"
+    return None
 
 
 def load_chi_eis_folder(
@@ -404,8 +417,9 @@ def load_chi_eis_folder(
     else:
         entries.sort(key=lambda x: _natural_key(x[0].name))
 
-    # 提取电压与标签分组
+    # 提取电压与分组（优先级：标准 E{nn}_TAG → 文件名关键词 → 电位单调性分类）
     valid = []
+    used_methods: set[str] = set()
     for p, header, df in entries:
         tag_kind, tag_v, tag_group = _parse_eis_tag(p.stem)
         if tag_v is not None:
@@ -417,9 +431,20 @@ def load_chi_eis_folder(
                 continue
             v = float(raw_v)
 
+        if tag_group is not None:
+            resolved_group = tag_group
+            used_methods.add("文件名标签")
+        else:
+            kw_group = _keyword_group(p.stem)
+            if kw_group is not None:
+                resolved_group = kw_group
+                used_methods.add("文件名关键词")
+            else:
+                resolved_group = None
+
         data = df.copy()
         data["E"] = v
-        valid.append((p, data, v, tag_group))
+        valid.append((p, data, v, resolved_group))
 
     if not valid:
         log_fn("未获取到任何带有效电位的 CHI EIS 数据段。")
@@ -428,8 +453,11 @@ def load_chi_eis_folder(
     voltages = [x[2] for x in valid]
     if any(x[3] is None for x in valid):
         fallback_groups = eis_split.classify_segments_monotonic(voltages, initial_count)
+        used_methods.add(f"电位单调性（初始段数={initial_count}）")
     else:
         fallback_groups = [None] * len(valid)
+
+    log_fn("分组方式：" + " + ".join(sorted(used_methods)))
 
     name_count: dict[tuple[str, str], int] = {}
     segments: list[eis_split.Segment] = []
