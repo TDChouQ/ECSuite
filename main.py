@@ -121,12 +121,27 @@ def main():
         marks.append(("splash_shown", time.perf_counter()))
 
         splash.step("正在加载界面…")
-        from ecsuite.ui.main_window import MainWindow
-        splash.step("正在准备窗口…")
-        w = MainWindow()
+        from ecsuite.ui.main_window import MainWindow, make_settings
+        from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup_instrument
+        settings = make_settings()
+        if needs_instrument_chooser(settings):
+            splash.step("请选择电化学工作站…")
+            splash.close()
+            splash = None
+            inst = resolve_startup_instrument(settings)
+        else:
+            inst = resolve_startup_instrument(settings)
+        if splash is not None:
+            splash.step("正在准备窗口…")
+        w = MainWindow(settings=settings, instrument=inst)
         marks.append(("window_built", time.perf_counter()))
-        splash.step("即将完成…")
-        splash.finish(w)
+        if splash is not None:
+            splash.step("即将完成…")
+            splash.finish(w)
+        else:
+            w.show()
+            w.raise_()
+            w.activateWindow()
         marks.append(("window_shown", time.perf_counter()))
     except Exception:
         import traceback

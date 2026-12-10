@@ -17,6 +17,7 @@ PALETTES = {
         on_accent="#FFFFFF",
         input="#FFFFFF", input_disabled="#F1F3F6", log="#F8F9FB", hover="#F0F3F8",
         danger="#D64545", danger_hover="#C03A3A", success="#1E9E6A", warn="#B7791F",
+        warn_bg="#FEF8E7", warn_border="#E6B84C",
         banner="#EAF1FF", banner_border="#C5D8FF",
         plot_pos="#2F6FED", plot_neg="#E0703A",
     ),
@@ -28,6 +29,7 @@ PALETTES = {
         on_accent="#FFFFFF",
         input="#161A20", input_disabled="#1B2027", log="#161A20", hover="#262C36",
         danger="#E5645F", danger_hover="#EE7772", success="#3CC38A", warn="#E0B050",
+        warn_bg="#332A18", warn_border="#A67C2E",
         banner="#1F2C47", banner_border="#35508A",
         plot_pos="#6E9BF3", plot_neg="#F0935E",
     ),
@@ -104,6 +106,15 @@ QLabel#AppName {{ font-size: 13pt; font-weight: 700; }}
 QLabel#AppSub {{ color: {c['muted']}; font-size: 8.5pt; }}
 QLabel#NavSection {{ color: {c['faint']}; font-size: 8.5pt; font-weight: 600; padding-left: 4px; }}
 QLabel#Version {{ color: {c['faint']}; font-size: 8.5pt; }}
+QPushButton#InstSwitch {{ background: {c['accent_soft']}; border: 1px solid {c['banner_border']}; border-radius: 7px;
+    color: {c['accent']}; font-weight: 600; font-size: 9.5pt; padding: 6px 10px; text-align: left; }}
+QPushButton#InstSwitch:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
+QPushButton#InstCard {{ background: {c['bg']}; border: 2px solid {c['border']}; border-radius: 12px; padding: 12px; }}
+QPushButton#InstCard:hover {{ background: {c['accent_soft']}; border-color: {c['accent']}; }}
+QLabel#InstCardTitle {{ font-size: 15pt; font-weight: 700; color: {c['text']}; }}
+QLabel#InstCardSub {{ font-size: 9pt; color: {c['muted']}; }}
+QLabel#InstBadge {{ background: {c['accent_soft']}; color: {c['accent']}; border: 1px solid {c['banner_border']};
+    border-radius: 6px; padding: 3px 10px; font-weight: 600; font-size: 9pt; }}
 
 /* 页眉 */
 QLabel#PageTitle {{ font-size: 16pt; font-weight: 700; }}
@@ -126,14 +137,16 @@ QFrame#Banner {{ background: {c['banner']}; border: 1px solid {c['banner_border'
 QFrame#Banner QLabel {{ background: transparent; }}
 QFrame#Banner[kind="success"] {{ border-color: {c['success']}; }}
 QFrame#Banner[kind="error"] {{ border-color: {c['danger']}; }}
+QFrame#Banner[kind="warn"] {{ background: {c['warn_bg']}; border-color: {c['warn_border']}; }}
+QFrame#Banner[kind="warn"] QLabel {{ color: {c['warn']}; }}
 
 /* 输入框 */
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {c['input']}; border: 1px solid {c['border_strong']}; border-radius: 6px;
     padding: 5px 8px; selection-background-color: {c['accent']}; selection-color: {c['on_accent']}; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 20px; }}
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {c['accent']}; }}
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border: 1px solid {c['accent']}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     background: {c['input_disabled']}; color: {c['faint']}; border-color: {c['border']}; }}
 QPlainTextEdit#Log {{ background: {c['log']}; border: 1px solid {c['border']}; font-family: {MONO_FONT}; font-size: 9.5pt; }}
 QPlainTextEdit#Result {{ background: {c['log']}; border: 1px solid {c['border']}; }}
@@ -143,9 +156,27 @@ QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox::down-arrow {{ image: url({i['down']}); width: 12px; height: 12px; }}
 QComboBox QAbstractItemView {{ background: {c['card']}; border: 1px solid {c['border_strong']};
     selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; padding: 4px; outline: 0; }}
-QSpinBox::up-button, QSpinBox::down-button {{ border: none; width: 20px; background: transparent; }}
-QSpinBox::up-arrow {{ image: url({i['up']}); width: 10px; height: 10px; }}
-QSpinBox::down-arrow {{ image: url({i['down']}); width: 10px; height: 10px; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    border: none; width: 20px; background: transparent; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({i['up']}); width: 10px; height: 10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({i['down']}); width: 10px; height: 10px; }}
+
+/* 表格 */
+QTableWidget, QTableView {{ background: {c['input']}; alternate-background-color: {c['log']};
+    border: 1px solid {c['border']}; border-radius: 6px; gridline-color: {c['border']};
+    selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
+QHeaderView::section {{ background: {c['log']}; color: {c['muted']}; border: none;
+    border-bottom: 1px solid {c['border']}; border-right: 1px solid {c['border']};
+    padding: 5px 8px; font-weight: 600; font-size: 9pt; }}
+QTableCornerButton::section {{ background: {c['log']}; border: none; }}
+
+/* 单选按钮 */
+QRadioButton {{ spacing: 6px; background: transparent; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['border_strong']};
+    border-radius: 8px; background: {c['input']}; }}
+QRadioButton::indicator:hover {{ border-color: {c['accent']}; }}
+QRadioButton::indicator:checked {{ width: 6px; height: 6px; border: 5px solid {c['accent']};
+    border-radius: 8px; background: {c['card']}; }}
 
 /* 按钮 */
 QPushButton {{ background: {c['card']}; border: 1px solid {c['border_strong']}; border-radius: 6px;

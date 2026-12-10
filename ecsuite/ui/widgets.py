@@ -49,6 +49,22 @@ class Msg:
     @classmethod
     def ask(cls, parent, text, title="请确认"): return cls._show("ask", parent, title, text)
 
+    @classmethod
+    def ask_switch(cls, parent, text, yes_text="切换并继续", no_text="取消", title="格式不匹配"):
+        cls.history.append(("ask", title, text))
+        if cls.silent:
+            return cls.ask_answer
+        box = QtWidgets.QMessageBox(parent)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.setIcon(QtWidgets.QMessageBox.Question)
+        yes = box.addButton(yes_text, QtWidgets.QMessageBox.YesRole)
+        box.addButton(no_text, QtWidgets.QMessageBox.NoRole)
+        yes.setProperty("kind", "primary")
+        box.exec_()
+        return box.clickedButton() is yes
+
 
 # ---------------------------------------------------------------- 小工具
 def button(text, kind=None, tip=None, on_click=None, min_width=None):
@@ -331,6 +347,10 @@ def _icon_path(kind, r):
         path.cubicTo(P(0.42, 0.30), P(0.42, 0.78), P(0.52, 0.78))
         path.cubicTo(P(0.60, 0.78), P(0.60, 0.10), P(0.70, 0.10))
         path.cubicTo(P(0.82, 0.10), P(0.80, 0.86), P(0.98, 0.86))
+    elif kind == "method":           # 实验步骤列表（方法生成）
+        path.addRoundedRect(QtCore.QRectF(x + 0.14 * w, y + 0.08 * h, 0.72 * w, 0.84 * h), 0.10 * w, 0.10 * h)
+        for fy in (0.32, 0.52, 0.72):
+            path.moveTo(P(0.28, fy)); path.lineTo(P(0.72, fy))
     elif kind == "sun":
         path.addEllipse(P(0.5, 0.5), 0.2 * w, 0.2 * w)
         import math
@@ -430,9 +450,9 @@ class Page(QtWidgets.QWidget):
         hl = QtWidgets.QVBoxLayout(head)
         hl.setContentsMargins(28, 22, 28, 6)
         hl.setSpacing(4)
-        t = QtWidgets.QLabel(title); t.setObjectName("PageTitle")
-        d = QtWidgets.QLabel(desc); d.setObjectName("PageDesc"); d.setWordWrap(True)
-        hl.addWidget(t); hl.addWidget(d)
+        self.lb_title = QtWidgets.QLabel(title); self.lb_title.setObjectName("PageTitle")
+        self.lb_desc = QtWidgets.QLabel(desc); self.lb_desc.setObjectName("PageDesc"); self.lb_desc.setWordWrap(True)
+        hl.addWidget(self.lb_title); hl.addWidget(self.lb_desc)
         outer.addWidget(head)
 
         self.scroll = QtWidgets.QScrollArea()
