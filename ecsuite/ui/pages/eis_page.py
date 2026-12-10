@@ -1,45 +1,81 @@
 # -*- coding: utf-8 -*-
-"""原位 EIS 分段页（含与 DRT 的联动）。"""
+"""原位 EIS 分段页（支持东华 xlsx/xls/txt/csv 与辰华 CHI 文件夹，含与 DRT 的联动）。"""
 import os
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
-from ..widgets import (Page, Card, PathEdit, path_grid, Switch, Banner, LogView, log_card,
+from ..instrument import instrument_label, normalize_instrument
+from ..widgets import (Page, Card, PathEdit, Switch, Banner, LogView, log_card,
                        button, set_kind, muted, hline, Msg, reveal_in_explorer)
 from ..workers import FuncWorker
 
 SIGN_CHOICES = [("自动判断", "auto"), ("保持不变", "keep"), ("取反（数据存的是 −Z″）", "flip")]
+DONGHUA_EXTS = (".xlsx", ".xls", ".txt", ".csv")
+
+
+def _folder_has_chi_eis(folder: Path) -> bool:
+    from ...core import chi_io
+    for p in folder.glob("*.txt"):
+        try:
+            if chi_io.parse_chi_header(p).get("technique") == "A.C. Impedance":
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _folder_first_donghua_file(folder: Path):
+    from ...core import readers
+    for p in sorted(folder.iterdir()):
+        if p.is_file() and p.suffix.lower() in DONGHUA_EXTS:
+            try:
+                if readers.detect_format(p) == "donghua":
+                    return p
+            except Exception:
+                continue
+    return None
 
 
 class EISPage(Page):
     send_to_drt = QtCore.pyqtSignal(dict)       # 分段结果已写成 DRT 输入文件夹
     goto_drt = QtCore.pyqtSignal()              # “修改参数”
+    request_switch_instrument = QtCore.pyqtSignal(str)
 
-    def __init__(self, settings, drt_params_provider, origin_provider=lambda: False):
+    def __init__(self, settings, drt_params_provider, origin_provider=lambda: False, instrument="donghua"):
         super().__init__("原位 EIS 分段",
-                         "读取东华工作站导出的原位 EIS Excel，按 Segment 自动分段，按电位分为 "
-                         "initial / charge / discharge。分段结果可以直接送去做 DRT。")
+                         "读取东华工作站导出的原位 EIS 数据（.xlsx / .xls / .txt / .csv），"
+                         "按 Segment 自动分段，按电位分为 initial / charge / discharge。分段结果可以直接送去做 DRT。")
         self.settings = settings
+        self.instrument = normalize_instrument(instrument)
         self.drt_params_provider = drt_params_provider     # () -> (DRTParams, 说明文字)；参数无效时抛 ValueError
         self.origin_provider = origin_provider             # () -> 是否同时输出 Origin 脚本
         self.drt_core = None
         self.worker = None
-        self.last = None            # 上一次分段的结果（segments、excel、out_dir、zip_path）
+        self.last = None            # 上一次分段的结果（segments、excel、out_dir、zip_path、is_chi）
         self.last_zip = None
 
         self.banner = Banner()
         self.body.addWidget(self.banner)
 
-        # 文件
+        # 文件 / 文件夹
         card = Card("文件", "可以把文件 / 文件夹直接拖到输入框里")
-        self.ed_in = PathEdit("file", (".xlsx", ".xls"), "东华工作站导出的原位 EIS 数据（.xlsx / .xls）")
+        self.lb_in = QtWidgets.QLabel("输入数据文件")
+        self.ed_in = PathEdit("file", DONGHUA_EXTS, "东华工作站导出的原位 EIS 数据（.xlsx / .xls / .txt / .csv）")
+        self.bt_in = button("选择文件…", on_click=self._pick_in, min_width=108)
         self.ed_out = PathEdit("dir", placeholder="结果保存到这个文件夹")
-        self.ed_in.textChanged.connect(self._auto_out)
-        card.add(path_grid([
-            ("输入 Excel 文件", self.ed_in, button("选择文件…", on_click=self._pick_in, min_width=96)),
-            ("输出文件夹", self.ed_out, button("选择文件夹…", on_click=self._pick_out, min_width=96)),
-        ]))
+        self.ed_in.textChanged.connect(self._on_in_changed)
+        g = QtWidgets.QGridLayout()
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(8)
+        g.addWidget(self.lb_in, 0, 0)
+        g.addWidget(self.ed_in, 0, 1)
+        g.addWidget(self.bt_in, 0, 2)
+        g.addWidget(QtWidgets.QLabel("输出文件夹"), 1, 0)
+        g.addWidget(self.ed_out, 1, 1)
+        g.addWidget(button("选择文件夹…", on_click=self._pick_out, min_width=108), 1, 2)
+        g.setColumnStretch(1, 1)
+        card.add(g)
         self.body.addWidget(card)
 
         two = QtWidgets.QHBoxLayout()
@@ -53,7 +89,7 @@ class EISPage(Page):
         self.sp_init.setFixedWidth(84)
         row.addWidget(QtWidgets.QLabel("初始段数"))
         row.addWidget(self.sp_init)
-        row.addWidget(muted("前 N 段归入 initial 文件夹", wrap=False), 1)
+        row.addWidget(muted("前 N 段归入 initial 文件夹（无标签时生效）", wrap=False), 1)
         card.add(row)
         card.add(hline())
         self.sw_three = Switch("仅导出三列（Freq / Zre / Zim）且不包含标题行", False)
@@ -119,6 +155,32 @@ class EISPage(Page):
         self._sync_enabled()
         self.set_drt_core(None)
         self.refresh_params_summary()
+        self.set_instrument(self.instrument)
+
+    # ---------- 仪器切换
+    def set_instrument(self, name):
+        self.instrument = normalize_instrument(name)
+        if self.instrument == "chi":
+            self.lb_desc.setText(
+                "读取辰华（CHI）原位 EIS 数据文件夹（多个 .txt），自动按文件名标签或时间排序，"
+                "按电位分为 initial / charge / discharge。结果可以直接送去做 DRT。"
+            )
+            self.lb_in.setText("辰华 EIS 文件夹")
+            self.ed_in.mode = "dir"
+            self.ed_in.exts = ()
+            self.ed_in.setPlaceholderText("选择辰华原位 EIS 数据文件夹（内含多个 A.C. Impedance .txt）")
+            self.bt_in.setText("选择文件夹…")
+            self._preview_chi_folder()
+        else:
+            self.lb_desc.setText(
+                "读取东华工作站导出的原位 EIS 数据（.xlsx / .xls / .txt / .csv），"
+                "按 Segment 自动分段，按电位分为 initial / charge / discharge。分段结果可以直接送去做 DRT。"
+            )
+            self.lb_in.setText("输入数据文件")
+            self.ed_in.mode = "file"
+            self.ed_in.exts = DONGHUA_EXTS
+            self.ed_in.setPlaceholderText("东华工作站导出的原位 EIS 数据（.xlsx / .xls / .txt / .csv）")
+            self.bt_in.setText("选择文件…")
 
     # ---------- 设置
     def _load_settings(self):
@@ -136,8 +198,9 @@ class EISPage(Page):
 
     def _save_settings(self):
         s = self.settings
+        in_p = self.ed_in.path()
         s.setValue("eis/out_dir", self.ed_out.path())
-        s.setValue("eis/last_dir", os.path.dirname(self.ed_in.path()))
+        s.setValue("eis/last_dir", in_p if os.path.isdir(in_p) else os.path.dirname(in_p))
         s.setValue("eis/only_three", self.sw_three.isChecked())
         s.setValue("eis/initial_count", self.sp_init.value())
         s.setValue("eis/freq_filter", self.sw_freq.isChecked())
@@ -163,16 +226,49 @@ class EISPage(Page):
         except ValueError as e:
             self.lb_params.setText(f"DRT 参数有误：{e}")
 
-    # ---------- 选择
-    def _auto_out(self, _):
+    # ---------- 选择与 CHI 预览
+    def _on_in_changed(self, _):
         p = self.ed_in.path()
-        if getattr(self, "_out_auto", False) and os.path.isfile(p):
-            self.ed_out.setText(os.path.dirname(p))
+        if getattr(self, "_out_auto", False):
+            if os.path.isfile(p):
+                self.ed_out.setText(os.path.dirname(p))
+            elif os.path.isdir(p):
+                parent = os.path.dirname(p)
+                self.ed_out.setText(parent if parent and parent != p else p)
+        if self.instrument == "chi" and os.path.isdir(p):
+            self._preview_chi_folder()
+
+    def _preview_chi_folder(self):
+        p = self.ed_in.path()
+        if not p or not os.path.isdir(p) or self._busy():
+            return
+        try:
+            from ...core import chi_io
+            notes = []
+            segs = chi_io.load_chi_eis_folder(Path(p), initial_count=self.sp_init.value(), log_fn=notes.append)
+        except Exception:
+            return
+        self.log.clear()
+        if not segs:
+            self.log.append(f"[预览] {p} 中未检测到辰华交流阻抗（A.C. Impedance）文件。")
+            for line in notes:
+                self.log.append("  " + line)
+            return
+        self.log.append(f"[预览] 共检测到 {len(segs)} 条辰华 EIS 谱（{Path(p).name}）：")
+        self.log.append(f"{'序号':<4}  {'文件名':<24}  {'电位(V)':>9}  {'分组'}")
+        for s in segs:
+            self.log.append(f"{s.index:<4d}  {s.sheet:<24}  {s.voltage:>9.4f}  {s.group}")
 
     def _pick_in(self):
-        start = os.path.dirname(self.ed_in.path()) or self.settings.value("eis/last_dir", "")
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "选择 Excel 文件", start,
-                                                     "Excel 文件 (*.xlsx *.xls);;所有文件 (*.*)")
+        cur = self.ed_in.path()
+        start = (cur if os.path.isdir(cur) else os.path.dirname(cur)) or self.settings.value("eis/last_dir", "")
+        if self.instrument == "chi":
+            p = QtWidgets.QFileDialog.getExistingDirectory(self, "选择辰华原位 EIS 数据文件夹", start)
+        else:
+            p, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "选择原位 EIS 数据文件", start,
+                "东华 EIS 数据 (*.xlsx *.xls *.txt *.csv);;所有文件 (*.*)",
+            )
         if p:
             self.ed_in.setText(os.path.normpath(p))
 
@@ -200,13 +296,69 @@ class EISPage(Page):
     def _check_inputs(self):
         in_path, out_dir = self.ed_in.path(), self.ed_out.path()
         if not in_path:
-            Msg.warn(self, "请先选择输入Excel文件。"); return None
-        if not os.path.isfile(in_path):
-            Msg.warn(self, f"文件不存在：{in_path}"); return None
+            msg = "请先选择辰华原位 EIS 数据文件夹。" if self.instrument == "chi" else "请先选择输入Excel文件。"
+            Msg.warn(self, msg)
+            return None
         if not out_dir:
-            Msg.warn(self, "请先选择输出文件夹。"); return None
+            Msg.warn(self, "请先选择输出文件夹。")
+            return None
+
+        from ...core import readers
+        p = Path(in_path)
+
+        if self.instrument == "chi":
+            if p.is_file():
+                fmt = readers.detect_format(p)
+                if fmt == "donghua":
+                    if not Msg.ask_switch(self, "这像是东华数据，要切换到东华吗？"):
+                        return None
+                    self.request_switch_instrument.emit("donghua")
+                else:
+                    Msg.warn(self, f"请选择文件夹而非单个文件：{in_path}")
+                    return None
+            elif not p.is_dir():
+                Msg.warn(self, f"文件夹不存在：{in_path}")
+                return None
+            else:
+                if not _folder_has_chi_eis(p):
+                    dh = _folder_first_donghua_file(p)
+                    if dh is not None:
+                        if not Msg.ask_switch(
+                            self,
+                            f"该文件夹中没有辰华交流阻抗数据，但检测到东华数据文件（{dh.name}），要切换到东华吗？",
+                        ):
+                            return None
+                        self.request_switch_instrument.emit("donghua")
+                        self.ed_in.setText(str(dh))
+                        p = dh
+                    else:
+                        err = f"文件夹 {p.name} 中未找到辰华交流阻抗（A.C. Impedance）数据文件。"
+                        Msg.error(self, err)
+                        self.banner.show_message(f"<b>没有完成</b>：{err}", "error")
+                        return None
+        else:
+            if p.is_dir():
+                if _folder_has_chi_eis(p):
+                    if not Msg.ask_switch(self, "这像是辰华数据文件夹，要切换到辰华吗？"):
+                        return None
+                    self.request_switch_instrument.emit("chi")
+                else:
+                    Msg.warn(self, f"文件不存在：{in_path}")
+                    return None
+            elif not p.is_file():
+                Msg.warn(self, f"文件不存在：{in_path}")
+                return None
+            else:
+                fmt = readers.detect_format(p)
+                if fmt == "chi":
+                    if not Msg.ask_switch(self, "这像是辰华数据，要切换到辰华吗？"):
+                        return None
+                    self.request_switch_instrument.emit("chi")
+                    p = p.parent
+                    self.ed_in.setText(str(p))
+
         self._save_settings()
-        return Path(in_path), Path(out_dir)
+        return p, Path(out_dir)
 
     def _start(self, job, on_done, label, stoppable=False):
         self.banner.hide()
@@ -244,12 +396,13 @@ class EISPage(Page):
         self.set_drt_core(self.drt_core)
 
     def _log_header(self, in_path, target, o):
-        return [f"输入文件：{in_path}", f"输出压缩包：{target}", f"仅导出三列：{o.only_three}",
+        kind_label = "输入文件夹（辰华）" if self.instrument == "chi" else "输入文件"
+        return [f"{kind_label}：{in_path}", f"输出压缩包：{target}", f"仅导出三列：{o.only_three}",
                 f"初始段数：{o.initial_count}", f"频率阈值：{o.freq_threshold} Hz",
                 f"额外导出 Freq≥阈值：{o.enable_freq_filter}，额外导出去掉Freq且第三列乘-1：{o.enable_no_freq_neg_zim}",
                 "-" * 40]
 
-    # ---------- 1) 只拆分（原有功能）
+    # ---------- 1) 只拆分
     def run_split(self):
         if self._busy():
             return
@@ -257,8 +410,10 @@ class EISPage(Page):
         if not chk:
             return
         in_path, out_dir = chk
+        is_chi = self.instrument == "chi"
         o = self.options()
-        zip_path = out_dir / f"{in_path.stem}_eis_txt.zip"
+        base_name = in_path.name if is_chi else in_path.stem
+        zip_path = out_dir / f"{base_name}_eis_txt.zip"
         header = self._log_header(in_path, zip_path, o)
 
         def job(log, progress, should_stop):
@@ -266,13 +421,19 @@ class EISPage(Page):
             for line in header:
                 log(line)
             out_dir.mkdir(parents=True, exist_ok=True)
-            segs = eis_split.collect_segments(in_path, o.initial_count, log)
+            if is_chi:
+                from ...core import chi_io
+                segs = chi_io.load_chi_eis_folder(in_path, o.initial_count, log)
+                for s in segs:
+                    log(f"  #{s.index:02d} {s.sheet}  E={s.voltage:.4f}V  [{s.group}]")
+            else:
+                segs = eis_split.collect_segments(in_path, o.initial_count, log)
             n = 0
             if segs:
                 n = eis_split.write_split_zip(segs, zip_path, log, o.only_three, o.freq_threshold,
                                               o.enable_freq_filter, o.enable_no_freq_neg_zim)
             return dict(n=n, segments=segs, excel=in_path, out_dir=out_dir, zip_path=str(zip_path),
-                        counts=eis_split.group_counts(segs))
+                        is_chi=is_chi, counts=eis_split.group_counts(segs))
 
         self._start(job, self._split_done, "拆分中")
 
@@ -300,29 +461,40 @@ class EISPage(Page):
         if not chk:
             return
         in_path, out_dir = chk
+        is_chi = self.instrument == "chi"
         o = self.options()
-        header = self._log_header(in_path, out_dir / f"{in_path.stem}_eis_txt.zip", o)
+        base_name = in_path.name if is_chi else in_path.stem
+        header = self._log_header(in_path, out_dir / f"{base_name}_eis_txt.zip", o)
 
         def job(log, progress, should_stop):
             from ...core import pipeline
             for line in header:
                 log(line)
-            r = pipeline.split_to_drt_input(in_path, out_dir, o, log)
-            r.update(excel=in_path, out_dir=out_dir)
+            if is_chi:
+                r = pipeline.chi_folder_to_drt_input(in_path, out_dir, o, log)
+            else:
+                r = pipeline.split_to_drt_input(in_path, out_dir, o, log)
+            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi)
             return r
 
         self._start(job, self._send_done, "拆分并准备 DRT 输入")
 
     def send_last(self):
-        """把上一次拆分的结果送入 DRT（不重新读 Excel）。"""
+        """把上一次拆分的结果送入 DRT（不重新读文件）。"""
         if self._busy() or not self.last:
             return
         last, o = self.last, self.options()
+        is_chi = bool(last.get("is_chi"))
 
         def job(log, progress, should_stop):
             from ...core import pipeline
-            r = pipeline.split_to_drt_input(last["excel"], last["out_dir"], o, log, segments=last["segments"])
-            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"])
+            if is_chi:
+                r = pipeline.chi_folder_to_drt_input(last["excel"], last["out_dir"], o, log,
+                                                     segments=last["segments"])
+            else:
+                r = pipeline.split_to_drt_input(last["excel"], last["out_dir"], o, log,
+                                                segments=last["segments"])
+            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi)
             return r
 
         self._start(job, self._send_done, "准备 DRT 输入")
@@ -330,7 +502,7 @@ class EISPage(Page):
     def _send_done(self, res):
         self.pbar.setRange(0, 1); self.pbar.setValue(1)
         self.last = dict(segments=res["segments"], excel=res["excel"], out_dir=res["out_dir"],
-                         zip_path=res.get("zip_path"))
+                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False))
         self.last_zip = res.get("zip_path")
         g = res["by_group"]
         self.status.emit(f"原位 EIS：已送入 DRT，共 {res['count']} 条谱")
@@ -355,6 +527,7 @@ class EISPage(Page):
         if not chk:
             return
         in_path, out_dir = chk
+        is_chi = self.instrument == "chi"
         try:
             params, text = self.drt_params_provider()
         except ValueError as e:
@@ -370,6 +543,9 @@ class EISPage(Page):
         def job(log, progress, should_stop):
             for line in header:
                 log(line)
+            if is_chi:
+                return pipeline.run_chi_folder_and_drt(in_path, out_zip, o, params, log, progress, should_stop,
+                                                       drt_core=core, origin=origin)
             return pipeline.run_split_and_drt(in_path, out_zip, o, params, log, progress, should_stop,
                                               drt_core=core, origin=origin)
 

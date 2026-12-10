@@ -31,15 +31,17 @@ class SplitOptions:
 
 
 def default_pipeline_zip(excel_path, out_dir=None):
-    excel_path = Path(excel_path)
-    out_dir = Path(out_dir) if out_dir else excel_path.parent
-    return str(out_dir / f"{excel_path.stem}_EIS分段+DRT.zip")
+    p = Path(excel_path)
+    out_dir = Path(out_dir) if out_dir else p.parent
+    base = p.name if p.is_dir() else p.stem
+    return str(out_dir / f"{base}_EIS分段+DRT.zip")
 
 
 def default_drt_input_dir(excel_path, out_dir=None):
-    excel_path = Path(excel_path)
-    out_dir = Path(out_dir) if out_dir else excel_path.parent
-    return str(out_dir / f"{excel_path.stem}_DRT输入")
+    p = Path(excel_path)
+    out_dir = Path(out_dir) if out_dir else p.parent
+    base = p.name if p.is_dir() else p.stem
+    return str(out_dir / f"{base}_DRT输入")
 
 
 def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segments=None):
@@ -74,26 +76,29 @@ def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segme
                 segments=segments, **{k: info[k] for k in ("count", "by_group", "skipped", "zim_sign")})
 
 
-def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print):
+def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print, segments=None):
     """
     读取 CHI 原位 EIS 文件夹，导出分段 ZIP（<文件夹名>_eis_txt.zip）与
     DRT 输入文件夹（<文件夹名>_DRT输入/）。
+    segments 传入时直接复用（不重新读文件夹、不再重写 ZIP）。
     返回 dict(drt_dir, zip_path, count, by_group, skipped, zim_sign, segments)。
     """
     from . import chi_io
 
     folder, out_dir = Path(folder), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
-    if not segments:
-        raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
+    zip_path = None
+    if segments is None:
+        segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
+        if not segments:
+            raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
 
-    zip_path = out_dir / f"{folder.name}_eis_txt.zip"
-    eis_split.write_split_zip(
-        segments, zip_path, log, opts.only_three, opts.freq_threshold,
-        opts.enable_freq_filter, opts.enable_no_freq_neg_zim,
-    )
-    log(f"分段压缩包：{zip_path}")
+        zip_path = out_dir / f"{folder.name}_eis_txt.zip"
+        eis_split.write_split_zip(
+            segments, zip_path, log, opts.only_three, opts.freq_threshold,
+            opts.enable_freq_filter, opts.enable_no_freq_neg_zim,
+        )
+        log(f"分段压缩包：{zip_path}")
 
     drt_dir = out_dir / f"{folder.name}_DRT输入"
     if drt_dir.exists():                       # 只清理本程序上次生成的同名文件夹
@@ -108,10 +113,67 @@ def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print):
     )
     return dict(
         drt_dir=str(drt_dir),
-        zip_path=str(zip_path),
+        zip_path=str(zip_path) if zip_path else None,
         segments=segments,
         **{k: info[k] for k in ("count", "by_group", "skipped", "zim_sign")},
     )
+
+
+def run_chi_folder_and_drt(folder, out_zip, opts: SplitOptions, drt_params,
+                           log=print, progress=None, should_stop=None, drt_core=None, include_raw=False,
+                           origin=False):
+    """
+    一键“CHI 文件夹导入 + DRT”。接口与 run_split_and_drt 对称。
+    """
+    from . import chi_io
+    if drt_core is None:
+        from . import drt_core
+    folder = Path(folder)
+    root_name = f"{folder.name}_EIS分段+DRT"
+    tmp = tempfile.mkdtemp(prefix="ecsuite_")
+    try:
+        work = Path(tmp) / root_name
+        split_dir, in_dir, drt_dir = work / "01_EIS分段", work / "02_DRT输入", work / "03_DRT"
+        split_dir.mkdir(parents=True); drt_dir.mkdir()
+
+        # ---- 阶段 1：导入 CHI 文件夹
+        log("【1/2】读取辰华（CHI）原位 EIS 文件夹")
+        if progress: progress(0, 1)
+        segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
+        if not segments:
+            raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
+        split_zip = Path(tmp) / "split.zip"
+        eis_split.write_split_zip(segments, split_zip, lambda *_: None, opts.only_three,
+                                  opts.freq_threshold, opts.enable_freq_filter,
+                                  opts.enable_no_freq_neg_zim)
+        with zipfile.ZipFile(split_zip) as zf:
+            zf.extractall(split_dir)
+        split_zip.unlink()
+        info = eis_split.export_for_drt(
+            segments, in_dir,
+            freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
+            zim_sign=opts.zim_sign, source_name=folder.name, log_fn=log)
+        total = info["count"] + 1
+        if progress: progress(1, total)
+        if should_stop and should_stop():
+            raise InterruptedError("已取消。")
+
+        # ---- 阶段 2：DRT
+        log("")
+        log("【2/2】DRT 计算")
+        res = drt_core.run_batch(
+            str(in_dir), str(drt_dir), drt_params, exts=(".txt",), include_raw=include_raw, log=log,
+            progress=(lambda d, t: progress(1 + d, total)) if progress else None,
+            should_stop=should_stop, recursive=True, insitu_summary=True, origin=origin)
+
+        drt_core.zip_dir(tmp, str(out_zip))
+        log(f"完成：导入 {len(segments)} 段，DRT 成功 {len(res['ok'])} 个，失败 {len(res['failed'])} 个，"
+            f"用时 {res['seconds']:.1f} s")
+        log(f"压缩包：{out_zip}")
+        return dict(zip_path=str(out_zip), count=info["count"], ok=res["ok"], failed=res["failed"],
+                    stopped=res["stopped"], by_group=info["by_group"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def run_split_and_drt(excel_path, out_zip, opts: SplitOptions, drt_params,

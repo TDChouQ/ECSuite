@@ -179,15 +179,25 @@ def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, 
 
 
 def export_cv_zip(xlsx_path, out_dir, make_figures=True, log=print, progress=None):
-    """处理一个 Excel 并打包为 out_dir/<Excel名>.zip，返回 dict(zip_path, segments)。"""
+    """处理单个 CV 文件（东华或 CHI）并打包为 out_dir/<文件名>.zip，返回 dict(zip_path, segments, scan_rate)。"""
     xlsx = Path(xlsx_path)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    scan_rate = None
 
     with tempfile.TemporaryDirectory(prefix="cv_split_") as tmp_root:
         tmp_root = Path(tmp_root)
         log(f"处理文件：{xlsx.name}")
-        sub_folder = parse_one_excel(xlsx, tmp_root, make_figures=make_figures, progress=progress)
+        fmt = detect_format(xlsx)
+        if fmt == "chi":
+            from .chi_io import chi_cv_to_segments
+            header, segments = chi_cv_to_segments(xlsx, log_fn=log)
+            scan_rate = header.get("scan_rate")
+            if scan_rate is not None:
+                log(f"检测到扫速：{scan_rate:g} V/s")
+            sub_folder = write_cv_segments(segments, tmp_root, make_figures=make_figures, progress=progress)
+        else:
+            sub_folder = parse_one_excel(xlsx, tmp_root, make_figures=make_figures, progress=progress)
         n_seg = len(list((sub_folder / "datas").glob("Segment*.txt")))
 
         zip_path = out_dir / f"{xlsx.stem}.zip"
@@ -197,7 +207,7 @@ def export_cv_zip(xlsx_path, out_dir, make_figures=True, log=print, progress=Non
                 if item.is_file():
                     zf.write(item, arcname=str(item.relative_to(sub_folder)))
     log(f"完成：{zip_path}（共 {n_seg} 个 Segment）")
-    return dict(zip_path=str(zip_path), segments=n_seg)
+    return dict(zip_path=str(zip_path), segments=n_seg, scan_rate=scan_rate)
 
 
 def extract_extrema(zip_path, dest_dir=None):

@@ -106,11 +106,18 @@ class DiffusionPage(Page):
         self.ed_v.setText(s.value("diff/v", ""))
         self.ed_seg.setText(s.value("diff/seg", ""))
 
-    def set_extrema(self, path, from_cv=True):
+    def set_extrema(self, path, from_cv=True, scan_rate=None):
         self.ed_extrema.setText(path)
+        rate_note = ""
+        if scan_rate is not None:
+            from ...core.methods.protocol import fmt_num
+            rate_str = fmt_num(float(scan_rate))
+            self.ed_v.setText(rate_str)
+            rate_note = f" 已自动填入扫速 <b>{rate_str} V/s</b>。"
         if from_cv:
             self.banner.show_message(
-                f"已填入 CV 分段的结果：<b>{os.path.basename(path)}</b>。请填写各 Segment 对应的扫速和公式参数。")
+                f"已填入 CV 分段的结果：<b>{os.path.basename(path)}</b>。{rate_note}"
+                f"请确认各 Segment 对应的扫速和公式参数。")
 
     def _pick(self):
         start = os.path.dirname(self.ed_extrema.path()) or self.settings.value("cv/out_dir", "")
