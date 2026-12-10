@@ -9,11 +9,14 @@
 
 ## 功能
 
+支持**东华**与**辰华（CHI）**双电化学工作站，侧边栏顶部可随时切换：
+
 | 页面 | 作用 |
 |---|---|
-| CV 分段导出 | 读取东华工作站导出的循环伏安（Multiple CV）Excel，按 Segment 拆分成 txt，可选出图，汇总每段的最大正电流 / 最小负电流（`segment_extrema.xlsx`），打包为 ZIP |
+| 方法生成器 | 按电池类型（正极 / 负极 / 全电池）和参数生成原位 EIS / 多扫速 CV 方法文件（辰华 `.mcr` 宏、东华 `.xml`），支持检查预览与按容量自动拆段 |
+| CV 分段导出 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华（单/多扫速 `.txt` 合并）循环伏安数据，按 Segment 拆分导出、出图并汇总峰电流（`segment_extrema.xlsx`） |
 | 扩散系数计算 | Randles–Ševčík 方程，对 i_p 与 √v 线性拟合，由阳极峰、阴极峰分别计算 D |
-| 原位 EIS 分段 | 读取东华工作站导出的原位 EIS Excel，按 Segment 分段，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
+| 原位 EIS 分段 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华 EIS 数据文件夹，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
 | DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
 
 其他：浅色 / 深色主题；右下角托盘图标（任务完成时弹出通知，可选关闭窗口时最小化到托盘）；启动画面。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -104,7 +107,8 @@ python -m pytest tests
 | 路径 | 内容 |
 |---|---|
 | `main.py` | 程序入口 |
-| `ecsuite/core/` | 计算核心，不依赖界面：`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`（一键流程）、`origin_export.py` / `origin_script.py`（输出 Origin 脚本） |
+| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成） |
+| `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
 | `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动） |
 | `assets/` | 图标 |
