@@ -7,12 +7,14 @@ from PyQt5.QtCore import Qt
 
 from .. import APP_TITLE, __version__, resource_path
 from . import theme
+from .instrument import INSTRUMENT_LABELS, instrument_label, normalize_instrument
 from .widgets import NavButton, LinkHint, Msg
 from .workers import DrtLoader
 from .pages.cv_page import CVPage
 from .pages.diffusion_page import DiffusionPage
 from .pages.eis_page import EISPage
 from .pages.drt_page import DRTPage
+from .pages.method_page import MethodPage
 
 
 def make_settings():
@@ -32,13 +34,22 @@ def app_icon():
 
 
 class MainWindow(QtWidgets.QWidget):
-    PAGES = ("cv", "diffusion", "eis", "drt")
+    PAGES = ("method", "cv", "diffusion", "eis", "drt")
+    instrument_changed = QtCore.pyqtSignal(str)
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, instrument=None):
         super().__init__()
         self.settings = settings or make_settings()
+        if instrument is not None:
+            init_inst = normalize_instrument(instrument)
+        elif os.environ.get("ECSUITE_INSTRUMENT", "").strip():
+            init_inst = normalize_instrument(os.environ["ECSUITE_INSTRUMENT"])
+        else:
+            init_inst = normalize_instrument(self.settings.value("instrument", "donghua"))
+        self._instrument = init_inst
+
         self.setObjectName("Root")
-        self.setWindowTitle(APP_TITLE)
+        self.setWindowTitle(f"{APP_TITLE} — {instrument_label(self._instrument)}")
         self.setWindowIcon(app_icon())
         self.setMinimumSize(980, 680)
 
@@ -47,11 +58,14 @@ class MainWindow(QtWidgets.QWidget):
         root.setSpacing(0)
 
         # ---------------- 页面
+        self.method_page = MethodPage(self.settings, instrument=self._instrument)
         self.drt_page = DRTPage(self.settings)
-        self.cv_page = CVPage(self.settings)
+        self.cv_page = CVPage(self.settings, instrument=self._instrument)
         self.diff_page = DiffusionPage(self.settings)
-        self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin)
-        self.pages = dict(cv=self.cv_page, diffusion=self.diff_page, eis=self.eis_page, drt=self.drt_page)
+        self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin,
+                                instrument=self._instrument)
+        self.pages = dict(method=self.method_page, cv=self.cv_page, diffusion=self.diff_page,
+                          eis=self.eis_page, drt=self.drt_page)
 
         # ---------------- 侧边栏
         side = QtWidgets.QFrame()
@@ -74,7 +88,16 @@ class MainWindow(QtWidgets.QWidget):
         names.addWidget(n1); names.addWidget(n2)
         brand.addWidget(logo); brand.addLayout(names, 1)
         sl.addLayout(brand)
-        sl.addSpacing(18)
+        sl.addSpacing(12)
+
+        # 仪器切换按钮（随时点击切换东华 / 辰华）
+        self.bt_instrument = QtWidgets.QPushButton(f"当前仪器：{instrument_label(self._instrument)} ⇄")
+        self.bt_instrument.setObjectName("InstSwitch")
+        self.bt_instrument.setCursor(Qt.PointingHandCursor)
+        self.bt_instrument.setToolTip("点击在东华与辰华工作站模式之间切换")
+        self.bt_instrument.clicked.connect(self.toggle_instrument)
+        sl.addWidget(self.bt_instrument)
+        sl.addSpacing(12)
 
         def section(text):
             lb = QtWidgets.QLabel(text); lb.setObjectName("NavSection")
@@ -92,6 +115,9 @@ class MainWindow(QtWidgets.QWidget):
             self.nav[key] = b
             sl.addWidget(b)
 
+        section("实验方法")
+        nav("method", "方法生成器", "method")
+        sl.addSpacing(12)
         section("循环伏安")
         nav("cv", "CV 分段导出", "cv")
         nav("diffusion", "扩散系数计算", "diffusion")
@@ -121,7 +147,10 @@ class MainWindow(QtWidgets.QWidget):
         footer = QtWidgets.QFrame(); footer.setObjectName("Footer"); footer.setFixedHeight(28)
         fl = QtWidgets.QHBoxLayout(footer); fl.setContentsMargins(28, 0, 28, 0)
         self.lb_status = QtWidgets.QLabel("就绪"); self.lb_status.setObjectName("Status")
+        self.lb_inst = QtWidgets.QLabel(f"当前仪器：{instrument_label(self._instrument)}")
+        self.lb_inst.setObjectName("Status")
         fl.addWidget(self.lb_status, 1)
+        fl.addWidget(self.lb_inst)
         right.addWidget(footer)
         root.addLayout(right, 1)
 
@@ -130,8 +159,10 @@ class MainWindow(QtWidgets.QWidget):
             p.status.connect(self.set_status)
             p.notify.connect(self._notify)
         self.cv_page.send_to_diffusion.connect(self._cv_to_diffusion)
+        self.cv_page.request_switch_instrument.connect(self.set_instrument)
         self.eis_page.send_to_drt.connect(self._eis_to_drt)
         self.eis_page.goto_drt.connect(lambda: self.show_page("drt"))
+        self.eis_page.request_switch_instrument.connect(self.set_instrument)
         self.drt_page.back_to_eis.connect(lambda: self.show_page("eis"))
         self.drt_page.params_changed.connect(self.eis_page.refresh_params_summary)
 
@@ -156,6 +187,29 @@ class MainWindow(QtWidgets.QWidget):
         self._tray_hint_shown = False
         self._build_tray()
 
+    # ---------- 仪器切换
+    @property
+    def instrument(self) -> str:
+        return self._instrument
+
+    def set_instrument(self, name: str, save: bool = True):
+        inst = normalize_instrument(name)
+        changed = inst != self._instrument
+        self._instrument = inst
+        if save:
+            self.settings.setValue("instrument", inst)
+        label = instrument_label(inst)
+        self.bt_instrument.setText(f"当前仪器：{label} ⇄")
+        self.setWindowTitle(f"{APP_TITLE} — {label}")
+        self.lb_inst.setText(f"当前仪器：{label}")
+        for page in (self.method_page, self.cv_page, self.eis_page):
+            page.set_instrument(inst)
+        if changed:
+            self.instrument_changed.emit(inst)
+
+    def toggle_instrument(self):
+        self.set_instrument("chi" if self._instrument == "donghua" else "donghua", save=True)
+
     # ---------- 导航
     def show_page(self, key):
         self.stack.setCurrentWidget(self.pages[key])
@@ -164,8 +218,8 @@ class MainWindow(QtWidgets.QWidget):
         if key == "eis":
             self.eis_page.refresh_params_summary()
 
-    def _cv_to_diffusion(self, path):
-        self.diff_page.set_extrema(path)
+    def _cv_to_diffusion(self, path, scan_rate=None):
+        self.diff_page.set_extrema(path, scan_rate=scan_rate)
         self.show_page("diffusion")
 
     def _eis_to_drt(self, info):
