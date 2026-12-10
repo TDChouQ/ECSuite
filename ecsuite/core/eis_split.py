@@ -17,6 +17,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .readers import read_sheets
+
 GROUPS = ("initial", "charge", "discharge")
 MANIFEST_NAME = "drt_manifest.json"
 
@@ -322,13 +324,12 @@ class Segment:
 
 
 def collect_segments(input_path, initial_count: int = 2, log_fn=print):
-    """读取 Excel，返回按测量顺序排列的 Segment 列表（没有有效数据段时返回空列表）。"""
-    xl = pd.ExcelFile(input_path)
+    """读取数据文件（.xlsx/.xls/.txt/.csv），返回按测量顺序排列的 Segment 列表（没有有效数据段时返回空列表）。"""
+    sheets = read_sheets(input_path)
     all_segments = []
 
     # 逐个工作表处理
-    for sheet in xl.sheet_names:
-        df_raw = xl.parse(sheet, header=None, dtype=object)
+    for sheet, df_raw in sheets.items():
         if df_raw is None or df_raw.empty:
             log_fn(f"[{sheet}] 空工作表，跳过")
             continue

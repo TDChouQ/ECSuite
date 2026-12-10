@@ -15,9 +15,11 @@ from pathlib import Path
 import matplotlib
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from pandas import read_excel, DataFrame, to_numeric, notna
+from pandas import DataFrame, to_numeric, notna
 
-SEGMENT_PATTERN = re.compile(r"^Segment(\d+)\(循环伏安法\(Multiple CV\)\)$")
+from .readers import detect_format, read_sheets
+
+SEGMENT_PATTERN = re.compile(r"^Segment(\d+)\(")
 EXTREMA_NAME = "segment_extrema.xlsx"
 
 
@@ -35,40 +37,32 @@ def _save_cv_figure(data, seg_num, fig_path):
         fig.savefig(fig_path, dpi=150, bbox_inches="tight")
 
 
-def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, progress=None):
+def read_donghua_cv_segments(file_path: Path) -> list[tuple[int, DataFrame]]:
     """
-    解析单个 Excel，输出到 work_dir 目录：
-      - work_dir/datas/SegmentX.txt
-      - （可选）work_dir/figures/SegmentX.png
-      - work_dir/segment_extrema.xlsx （每个 Segment 的电流最大正值 / 最小负值）
-    返回：work_dir 的 Path（方便外部打包）
+    读取东华 CV 文件（.xlsx/.xls/.txt/.csv），严格按 SegmentN(...) 标记分段，
+    返回 [(seg_num, DataFrame["E(V)", "I(A)"])]。不丢弃、不合并短段。
     """
-    datas_dir = work_dir / "datas"
-    datas_dir.mkdir(parents=True, exist_ok=True)
-
-    fig_dir = work_dir / "figures"
-    if make_figures:
-        fig_dir.mkdir(parents=True, exist_ok=True)
-
-    # 读取第一个工作表，全部按字符串读入
-    df = read_excel(xlsx_path, sheet_name=0, header=None, dtype=str, engine="openpyxl")
+    file_path = Path(file_path)
+    sheets = read_sheets(file_path)
+    if not sheets:
+        raise ValueError(f"未在文件 {file_path.name} 中找到任何工作表或 Segment 标题。")
+    df = next(iter(sheets.values()))
+    if df is None or df.empty:
+        raise ValueError(f"未在文件 {file_path.name} 中找到任何 Segment 标题（SegmentX(...)）。")
 
     # 找到所有 Segment 标题所在的行
-    segment_indices, segment_names = [], []
+    segment_indices, segment_nums = [], []
     for idx, val in df[0].items():
         if isinstance(val, str):
             m = SEGMENT_PATTERN.match(val.strip())
             if m:
                 segment_indices.append(idx)
-                segment_names.append(val.strip())
+                segment_nums.append(int(m.group(1)))
 
     if not segment_indices:
-        raise ValueError(f"未在文件 {xlsx_path.name} 中找到任何 Segment 标题（SegmentX(循环伏安法(Multiple CV))）。")
+        raise ValueError(f"未在文件 {file_path.name} 中找到任何 Segment 标题（SegmentX(...)）。")
 
-    extrema_records = []
-    total = len(segment_indices)
-
-    # 逐个 Segment 切分
+    segments = []
     for i, start_idx in enumerate(segment_indices):
         end_idx = segment_indices[i + 1] - 1 if i + 1 < len(segment_indices) else len(df) - 1
         seg_block = df.iloc[start_idx:end_idx + 1].reset_index(drop=True)
@@ -77,7 +71,7 @@ def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, 
         header_row_idx = None
         for j in range(1, min(5, len(seg_block))):
             vals = [str(x).strip() if notna(x) else "" for x in seg_block.iloc[j, :2].tolist()]
-            if "E(V)" in vals[0] and "I(A)" in vals[1]:
+            if len(vals) >= 2 and "E(V)" in vals[0] and "I(A)" in vals[1]:
                 header_row_idx = j
                 break
         if header_row_idx is None:
@@ -94,8 +88,49 @@ def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, 
         for c in ("E(V)", "I(A)"):
             data[c] = to_numeric(data[c], errors="coerce")
         data = data.dropna()
+        segments.append((segment_nums[i], data))
 
-        seg_num = SEGMENT_PATTERN.match(segment_names[i]).group(1)
+    return segments
+
+
+def _normalize_cv_df(df: DataFrame) -> DataFrame:
+    """将 DataFrame 的两列统一成 ["E(V)", "I(A)"] 浮点列。"""
+    if list(df.columns) == ["E(V)", "I(A)"]:
+        return df
+    out = df.copy()
+    if "E" in out.columns and "I" in out.columns:
+        out = out[["E", "I"]].copy()
+        out.columns = ["E(V)", "I(A)"]
+    else:
+        out = out.iloc[:, :2].copy()
+        out.columns = ["E(V)", "I(A)"]
+    for c in ("E(V)", "I(A)"):
+        out[c] = to_numeric(out[c], errors="coerce")
+    return out.dropna()
+
+
+def write_cv_segments(segments, work_dir: Path, make_figures: bool = True, progress=None) -> Path:
+    """
+    将 [(seg_num, DataFrame)] 写成标准 CV 输出目录：
+      - work_dir/datas/SegmentX.txt
+      - （可选）work_dir/figures/SegmentX.png
+      - work_dir/segment_extrema.xlsx
+    东华和 CHI 格式共用此写出函数。
+    """
+    work_dir = Path(work_dir)
+    datas_dir = work_dir / "datas"
+    datas_dir.mkdir(parents=True, exist_ok=True)
+
+    fig_dir = work_dir / "figures"
+    if make_figures:
+        fig_dir.mkdir(parents=True, exist_ok=True)
+
+    segments = list(segments)
+    total = len(segments)
+    extrema_records = []
+
+    for i, (seg_num, raw_df) in enumerate(segments):
+        data = _normalize_cv_df(raw_df)
 
         # 导出 txt
         data.to_csv(datas_dir / f"Segment{seg_num}.txt", sep="\t", index=False)
@@ -123,6 +158,24 @@ def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, 
         extrema_df.to_excel(work_dir / EXTREMA_NAME, index=False)
 
     return work_dir
+
+
+def parse_one_excel(xlsx_path: Path, work_dir: Path, make_figures: bool = True, progress=None):
+    """
+    解析单个 CV 文件（东华 .xlsx/.xls/.txt/.csv 或 CHI .txt），输出到 work_dir 目录：
+      - work_dir/datas/SegmentX.txt
+      - （可选）work_dir/figures/SegmentX.png
+      - work_dir/segment_extrema.xlsx （每个 Segment 的电流最大正值 / 最小负值）
+    返回：work_dir 的 Path（方便外部打包）
+    """
+    file_path = Path(xlsx_path)
+    fmt = detect_format(file_path)
+    if fmt == "chi":
+        from .chi_io import chi_cv_to_segments
+        _, segments = chi_cv_to_segments(file_path)
+    else:
+        segments = read_donghua_cv_segments(file_path)
+    return write_cv_segments(segments, work_dir, make_figures=make_figures, progress=progress)
 
 
 def export_cv_zip(xlsx_path, out_dir, make_figures=True, log=print, progress=None):
