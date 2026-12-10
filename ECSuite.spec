@@ -15,7 +15,11 @@ with open(os.path.join(ROOT, "ecsuite", "__init__.py"), encoding="utf-8") as fh:
     VERSION = re.search(r'__version__ = "([^"]+)"', fh.read()).group(1)
 nums = tuple(int(x) for x in (VERSION.split(".") + ["0", "0", "0"])[:4])
 
-datas = [("assets", "assets"), ("ecsuite/core/origin_script.py", "ecsuite/core")]
+datas = [
+    ("assets", "assets"),
+    ("ecsuite/core/origin_script.py", "ecsuite/core"),
+    ("ecsuite/resources", "ecsuite/resources"),
+]
 binaries = []
 hiddenimports = ["openpyxl"] + collect_submodules("pyDRTtools") + collect_submodules("ecsuite")
 d, b, h = collect_all("cvxopt")

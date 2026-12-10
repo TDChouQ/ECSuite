@@ -1,0 +1,128 @@
+<?xml version="1.0"?>
+<ExperimentParam>
+  <InstrumentType InstrumentType="400" />
+  <ExperimentInfo>
+    <BaseView ExperimentType="53" TechnicOperateType="5" ExperimentName="循环试验" Remark="" DefaultChartTypes="1,2" SupportChartTypes="1,2" DefaultSignals="" SupportSignals="" OpenCircuitValue="0">
+      <SignalSourceParam />
+      <UIParamList>
+        <UIParam ParamId="45" ParamName="循环次数" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+        <UIParam ParamId="184" ParamName="定时时间" IsNeedExport="0" ParamValueList="" ParamValue="" ControlType="10" />
+      </UIParamList>
+    </BaseView>
+    <AdvancedOpotionView>
+      <AnalogChnParam>
+        <HardWareParam MeasurType="79" ParamId="5" ParamName="电流范围" IsNeedExport="1" ParamValueList="Auto,1000,100,10,1,0.1,0.01,0.001,0.0001,0.00001,0.000001" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="5" ParamName="电压范围" IsNeedExport="1" ParamValueList="10000,1000,100" ParamValue="10000" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="1001" ParamName="电极类型" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="10" ParamName="E滤波器" IsNeedExport="1" ParamValueList="Auto,0.1Hz,0.5Hz,1Hz,5Hz,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="122" ParamId="10" ParamName="I滤波器" IsNeedExport="1" ParamValueList="Auto,0.1Hz,0.5Hz,1Hz,5Hz,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="1004" ParamName="正反馈" IsNeedExport="0" ParamValueList="关,开" ParamValue="关" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="12" ParamName="模式选择" IsNeedExport="1" ParamValueList="," ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="1048" ParamName="恒压/恒流" IsNeedExport="1" ParamValueList="恒压,恒流" ParamValue="恒压" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="280" ParamId="5" ParamName="辅助通道电压量程" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="280" ParamId="10" ParamName="辅助通道电压采集滤波器" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="79" ParamId="7" ParamName="" IsNeedExport="0" ParamValueList="" ParamValue="mA" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        <HardWareParam MeasurType="80" ParamId="7" ParamName="" IsNeedExport="0" ParamValueList="" ParamValue="mV" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+      </AnalogChnParam>
+      <SignalSourceParam>
+        <HardWareParam ParamId="10" ParamName="信号源滤波" IsNeedExport="1" ParamValueList="Auto,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" ControlType="1" IsChangeValue="0" ChangeValue="" />
+        <HardWareParam ParamId="35" ParamName="槽压" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="1" IsChangeValue="0" ChangeValue="" />
+        <HardWareParam ParamId="1048" ParamName="恒压/恒流" IsNeedExport="1" ParamValueList="恒压,恒流" ParamValue="恒压" ControlType="1" IsChangeValue="0" ChangeValue="" />
+      </SignalSourceParam>
+      <UIParamList>
+        <UIParam ParamId="47" ParamName="补偿的溶液电阻值(Ω)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+        <UIParam ParamId="148" ParamName="补偿的百分比(%)" IsNeedExport="1" ParamValueList="" ParamValue="100" ControlType="0" />
+        <UIParam ParamId="13" ParamName="补偿的溶液电阻值(Ω)-用户设置" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="0" />
+        <UIParam ParamId="4" ParamName="IR补偿" IsNeedExport="1" ParamValueList="补偿|不补偿" ParamValue="不补偿" ControlType="1" />
+        <UIParam ParamId="46" ParamName="使用已测量值" IsNeedExport="1" ParamValueList="是|否" ParamValue="是" ControlType="1" />
+      </UIParamList>
+    </AdvancedOpotionView>
+    <CommonView>
+      <SignalSourceParam>
+        <HardWareParam ParamId="44" ParamName="直流电压(V)" IsNeedExport="0" ParamValueList="" ParamValue="1000" ControlType="0" IsChangeValue="0" ChangeValue="" />
+      </SignalSourceParam>
+      <UIParamList>
+        <UIParam ParamId="30" ParamName="密度(g/cm^3)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+        <UIParam ParamId="31" ParamName="工作电极面积(cm^2)" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+        <UIParam ParamId="32" ParamName="当量(g)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+        <UIParam ParamId="33" ParamName="Stern B值" IsNeedExport="1" ParamValueList="" ParamValue="18" ControlType="0" />
+        <UIParam ParamId="140" ParamName="试样厚度L(cm)" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+        <UIParam ParamId="141" ParamName="注释/备注:" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="0" />
+        <UIParam ParamId="144" ParamName="RDE速度(Volts)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+        <UIParam ParamId="145" ParamName="质量(g)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+        <UIParam ParamId="80" ParamName="数据呈现方式" IsNeedExport="0" ParamValueList="当前|全部" ParamValue="全部" ControlType="1" />
+        <UIParam ParamId="142" ParamName="参考电极" IsNeedExport="1" ParamValueList="Vs Ref|Ag,AgCl/KCl(3.5M)|SCE Saturated Calomel(Sat'd KCl)|SCE Saturated Calomel(Sat'd NaCl)|NHE Normal Hydrogen Electrode|Ag/Ag+(0.1M) in acetonitrile|Ag,AgCl/KCl(Sat'd)|Ag,AgCl/NaCl(Sat'd)" ParamValue="Vs Ref" ControlType="1" />
+        <UIParam ParamId="143" ParamName="工作电极类型" IsNeedExport="1" ParamValueList="固态电极|RDE" ParamValue="固态电极" ControlType="1" />
+        <UIParam ParamId="139" ParamName="高精度" IsNeedExport="0" ParamValueList="" ParamValue="1" ControlType="3" />
+      </UIParamList>
+    </CommonView>
+    <ExperimentInfo>
+      <BaseView ExperimentType="158" TechnicOperateType="0" ExperimentName="循环伏安法(Multiple CV)" Remark="" DefaultChartTypes="5" SupportChartTypes="1,2,5,3,8" DefaultSignals="1,2,3" SupportSignals="1,2,3,4,5" OpenCircuitValue="0">
+        <SignalSourceParam />
+        <UIParamList>
+          <UIParam ParamId="48" ParamName="最初电位(V)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="49" ParamName="顶点电位1" IsNeedExport="1" ParamValueList="" ParamValue="2" ControlType="0" />
+          <UIParam ParamId="50" ParamName="顶点电位2" IsNeedExport="1" ParamValueList="" ParamValue="0.01" ControlType="0" />
+          <UIParam ParamId="51" ParamName="最终电位(V)" IsNeedExport="1" ParamValueList="" ParamValue="2" ControlType="0" />
+          <UIParam ParamId="57" ParamName="静置时间(s)" IsNeedExport="1" ParamValueList="" ParamValue="10" ControlType="0" />
+          <UIParam ParamId="44" ParamName="扫描速率(V/s) " IsNeedExport="1" ParamValueList="" ParamValue="0.0001" ControlType="0" />
+          <UIParam ParamId="56" ParamName="循环次数" IsNeedExport="1" ParamValueList="" ParamValue="3" ControlType="0" />
+          <UIParam ParamId="175" ParamName="电位间隔(mV)" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+          <UIParam ParamId="52" ParamName="最初电位(V)" IsNeedExport="0" ParamValueList="vs Ref|vs OC" ParamValue="vs OC" ControlType="1" />
+          <UIParam ParamId="53" ParamName="顶点电位1" IsNeedExport="0" ParamValueList="vs Ref|vs OC" ParamValue="vs Ref" ControlType="1" />
+          <UIParam ParamId="54" ParamName="顶点电位2" IsNeedExport="0" ParamValueList="vs Ref|vs OC" ParamValue="vs Ref" ControlType="1" />
+          <UIParam ParamId="55" ParamName="最终电位(V)" IsNeedExport="0" ParamValueList="vs Ref|vs OC" ParamValue="vs Ref" ControlType="1" />
+          <UIParam ParamId="61" ParamName="最初电位(V)" IsNeedExport="0" ParamValueList="最初电位(V)|不使用" ParamValue="最初电位(V)" ControlType="1" />
+          <UIParam ParamId="62" ParamName="最终电位(V)" IsNeedExport="0" ParamValueList="最终电位(V)|不使用" ParamValue="不使用" ControlType="1" />
+        </UIParamList>
+      </BaseView>
+      <AdvancedOpotionView>
+        <AnalogChnParam>
+          <HardWareParam MeasurType="79" ParamId="5" ParamName="电流范围" IsNeedExport="1" ParamValueList="Auto,1000,100,10,1,0.1,0.01,0.001,0.0001,0.00001,0.000001" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="5" ParamName="电压范围" IsNeedExport="1" ParamValueList="Auto,10000,1000,100" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="1001" ParamName="电极类型" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="10" ParamName="E滤波器" IsNeedExport="1" ParamValueList="Auto,0.1Hz,0.5Hz,1Hz,5Hz,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="122" ParamId="10" ParamName="I滤波器" IsNeedExport="1" ParamValueList="Auto,0.1Hz,0.5Hz,1Hz,5Hz,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="1004" ParamName="正反馈" IsNeedExport="0" ParamValueList="关,开" ParamValue="关" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="12" ParamName="模式选择" IsNeedExport="1" ParamValueList="," ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="1048" ParamName="恒压/恒流" IsNeedExport="1" ParamValueList="恒压,恒流" ParamValue="恒压" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="280" ParamId="5" ParamName="辅助通道电压量程" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="280" ParamId="10" ParamName="辅助通道电压采集滤波器" IsNeedExport="0" ParamValueList="" ParamValue="" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="79" ParamId="7" ParamName="" IsNeedExport="0" ParamValueList="" ParamValue="mA" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+          <HardWareParam MeasurType="80" ParamId="7" ParamName="" IsNeedExport="0" ParamValueList="" ParamValue="mV" IsChangeValue="0" ChangeValue="" IsUseInitValue="0" InitValue="" />
+        </AnalogChnParam>
+        <SignalSourceParam>
+          <HardWareParam ParamId="10" ParamName="信号源滤波" IsNeedExport="1" ParamValueList="Auto,10Hz,50Hz,100Hz,500Hz,1kHz,5kHz,10kHz,50kHz,PASS" ParamValue="Auto" ControlType="1" IsChangeValue="0" ChangeValue="" />
+          <HardWareParam ParamId="35" ParamName="槽压" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="1" IsChangeValue="0" ChangeValue="" />
+          <HardWareParam ParamId="1048" ParamName="恒压/恒流" IsNeedExport="1" ParamValueList="恒压,恒流" ParamValue="恒压" ControlType="1" IsChangeValue="0" ChangeValue="" />
+        </SignalSourceParam>
+        <UIParamList>
+          <UIParam ParamId="47" ParamName="补偿的溶液电阻值(Ω)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="148" ParamName="补偿的百分比(%)" IsNeedExport="1" ParamValueList="" ParamValue="100" ControlType="0" />
+          <UIParam ParamId="13" ParamName="补偿的溶液电阻值(Ω)-用户设置" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="0" />
+          <UIParam ParamId="4" ParamName="IR补偿" IsNeedExport="1" ParamValueList="补偿|不补偿" ParamValue="不补偿" ControlType="1" />
+          <UIParam ParamId="46" ParamName="使用已测量值" IsNeedExport="1" ParamValueList="是|否" ParamValue="是" ControlType="1" />
+        </UIParamList>
+      </AdvancedOpotionView>
+      <CommonView>
+        <SignalSourceParam>
+          <HardWareParam ParamId="44" ParamName="直流电压(V)" IsNeedExport="0" ParamValueList="" ParamValue="1000" ControlType="0" IsChangeValue="0" ChangeValue="" />
+        </SignalSourceParam>
+        <UIParamList>
+          <UIParam ParamId="30" ParamName="密度(g/cm^3)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="31" ParamName="工作电极面积(cm^2)" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+          <UIParam ParamId="32" ParamName="当量(g)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="33" ParamName="Stern B值" IsNeedExport="1" ParamValueList="" ParamValue="18" ControlType="0" />
+          <UIParam ParamId="140" ParamName="试样厚度L(cm)" IsNeedExport="1" ParamValueList="" ParamValue="1" ControlType="0" />
+          <UIParam ParamId="141" ParamName="注释/备注:" IsNeedExport="1" ParamValueList="" ParamValue="" ControlType="0" />
+          <UIParam ParamId="144" ParamName="RDE速度(Volts)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="145" ParamName="质量(g)" IsNeedExport="1" ParamValueList="" ParamValue="0" ControlType="0" />
+          <UIParam ParamId="80" ParamName="数据呈现方式" IsNeedExport="0" ParamValueList="当前|全部" ParamValue="全部" ControlType="1" />
+          <UIParam ParamId="142" ParamName="参考电极" IsNeedExport="1" ParamValueList="Vs Ref|Ag,AgCl/KCl(3.5M)|SCE Saturated Calomel(Sat'd KCl)|SCE Saturated Calomel(Sat'd NaCl)|NHE Normal Hydrogen Electrode|Ag/Ag+(0.1M) in acetonitrile|Ag,AgCl/KCl(Sat'd)|Ag,AgCl/NaCl(Sat'd)" ParamValue="Vs Ref" ControlType="1" />
+          <UIParam ParamId="143" ParamName="工作电极类型" IsNeedExport="1" ParamValueList="固态电极|RDE" ParamValue="固态电极" ControlType="1" />
+          <UIParam ParamId="139" ParamName="高精度" IsNeedExport="0" ParamValueList="" ParamValue="1" ControlType="3" />
+        </UIParamList>
+      </CommonView>
+    </ExperimentInfo>
+  </ExperimentInfo>
+</ExperimentParam>
