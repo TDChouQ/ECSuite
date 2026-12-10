@@ -635,7 +635,7 @@ class MethodPage(Page):
                 "若恒流步已自动拆分为多段，起始电位已越过截止电位的后续分段预期立即结束（首次使用请上机确认）。"
             )
         else:
-            self.lb_note.setText("提示：电流单位按 mA 写入，首次使用请在东华软件中打开生成的文件核对电流数值和单位。")
+            self.lb_note.setText("提示：电流按 mA 写入（放电为负、充电为正），与东华方法文件的写法一致；首次使用建议在东华软件中打开核对一遍各步参数。")
 
     def _on_window_changed(self, *_):
         if self._loading_state:
