@@ -5,5 +5,7 @@ __pycache__/
 build/
 dist/
 *.spec
-!ECSuite.spec
 .pytest_cache/
+# 打包脚本只在本地使用，不进仓库（exe 发布在 Releases）
+build_exe.bat
+tools/

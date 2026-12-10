@@ -9,7 +9,7 @@
 
 ## 功能
 
-支持**东华**与**辰华（CHI）**双电化学工作站，侧边栏顶部可随时切换：
+支持**东华**与**辰华**（CHI）双电化学工作站，侧边栏顶部可随时切换：
 
 | 页面 | 作用 |
 |---|---|
@@ -89,9 +89,6 @@ python main.py
 
 也可以双击 `run.bat`（优先使用本文件夹里的 `.venv`）。
 
-## 打包 exe
-
-双击 `build_exe.bat`，生成 `dist\ECSuite.exe`；运行 `build_exe.bat onedir` 生成启动更快的文件夹版本。打包配置在 `ECSuite.spec`（启动图、exe 版本信息），打包完成后会自动运行 `ECSuite.exe --selftest` 检查计算模块。修改启动画面后运行 `python tools/make_splash.py` 重新生成 `assets/splash.png`。
 
 ## 测试
 
