@@ -74,6 +74,46 @@ def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segme
                 segments=segments, **{k: info[k] for k in ("count", "by_group", "skipped", "zim_sign")})
 
 
+def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print):
+    """
+    读取 CHI 原位 EIS 文件夹，导出分段 ZIP（<文件夹名>_eis_txt.zip）与
+    DRT 输入文件夹（<文件夹名>_DRT输入/）。
+    返回 dict(drt_dir, zip_path, count, by_group, skipped, zim_sign, segments)。
+    """
+    from . import chi_io
+
+    folder, out_dir = Path(folder), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
+    if not segments:
+        raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
+
+    zip_path = out_dir / f"{folder.name}_eis_txt.zip"
+    eis_split.write_split_zip(
+        segments, zip_path, log, opts.only_three, opts.freq_threshold,
+        opts.enable_freq_filter, opts.enable_no_freq_neg_zim,
+    )
+    log(f"分段压缩包：{zip_path}")
+
+    drt_dir = out_dir / f"{folder.name}_DRT输入"
+    if drt_dir.exists():                       # 只清理本程序上次生成的同名文件夹
+        if (drt_dir / eis_split.MANIFEST_NAME).is_file():
+            shutil.rmtree(drt_dir)
+        elif any(drt_dir.iterdir()):
+            raise FileExistsError(f"文件夹已存在且不是本程序生成的，请先移走或换一个输出文件夹：{drt_dir}")
+    info = eis_split.export_for_drt(
+        segments, drt_dir,
+        freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
+        zim_sign=opts.zim_sign, source_name=folder.name, log_fn=log,
+    )
+    return dict(
+        drt_dir=str(drt_dir),
+        zip_path=str(zip_path),
+        segments=segments,
+        **{k: info[k] for k in ("count", "by_group", "skipped", "zim_sign")},
+    )
+
+
 def run_split_and_drt(excel_path, out_zip, opts: SplitOptions, drt_params,
                       log=print, progress=None, should_stop=None, drt_core=None, include_raw=False,
                       origin=False):
