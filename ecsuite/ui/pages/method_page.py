@@ -329,7 +329,8 @@ class MethodPage(Page):
             box.addLayout(h)
             ed = QtWidgets.QPlainTextEdit()
             ed.setPlaceholderText("每行一个电压值 (V)，可留空")
-            ed.setFixedHeight(84)
+            ed.setMinimumHeight(176)
+            ed.setMaximumHeight(220)
             box.addWidget(ed)
             return box, ed
 
