@@ -40,13 +40,26 @@ def _legend(ax, st, **kw):
     return leg
 
 
-def _finish(fig):
+def _top_legend(fig, handles, labels, st, ncol):
+    """图例放在图上方（不挡数据点）；返回给 tight_layout 用的 rect。"""
+    if not handles:
+        return None
+    ncol = max(1, min(ncol, len(labels)))
+    rows = -(-len(labels) // ncol)
+    leg = fig.legend(handles, labels, loc="upper center", ncol=ncol, fontsize=7.5, frameon=False,
+                     handletextpad=0.3, columnspacing=1.2)
+    for t in leg.get_texts():
+        t.set_color(st["text"])
+    return (0, 0, 1, max(0.6, 0.985 - 0.042 * rows))
+
+
+def _finish(fig, rect=None):
     """先给所有文字指定中文字体，再排版（排版时就要用到字体）。"""
     from ..eisfit.export import apply_cjk_font
     apply_cjk_font(fig)
     with matplotlib.rc_context({"axes.unicode_minus": False}):
         try:
-            fig.tight_layout()
+            fig.tight_layout(rect=rect) if rect else fig.tight_layout()
         except Exception:                      # 窗口太小时 tight_layout 可能失败，不影响画图
             pass
 
@@ -64,6 +77,27 @@ def _message(fig, st, text):
     ax.set_xticks([]); ax.set_yticks([])
     ax.text(0.5, 0.5, text, ha="center", va="center", color=st["text"], transform=ax.transAxes, fontsize=10)
     _finish(fig)
+
+
+def auto_vrange(pairs, frac=0.03, margin=0.05):
+    """dQ/dV 有明显信号的电压范围：|dQ/dV| 超过全局最大值 frac 的区间，两边各留一点。
+    pairs 是 [(电压数组, dQ/dV 数组), ...]；找不到时返回 None。"""
+    vs, ds = [], []
+    for v, d in pairs:
+        v = np.asarray(v, float); d = np.abs(np.asarray(d, float))
+        ok = np.isfinite(v) & np.isfinite(d)
+        vs.append(v[ok]); ds.append(d[ok])
+    if not vs or not sum(len(v) for v in vs):
+        return None
+    v = np.concatenate(vs); d = np.concatenate(ds)
+    top = np.percentile(d, 99.5) if len(d) > 20 else d.max()
+    sel = v[d >= frac * top]
+    if not len(sel):
+        return None
+    lo, hi = float(sel.min()), float(sel.max())
+    span = max(hi - lo, 0.05)
+    lo, hi = max(lo - margin * span, float(v.min())), min(hi + margin * span, float(v.max()))
+    return (lo, hi) if hi > lo else None
 
 
 def _cycle_colors(cycles):
@@ -111,15 +145,14 @@ def draw_cycling(fig, results, style=None, show_charge=True, show_discharge=True
         if len(ce):
             lo = max(0.0, min(np.percentile(ce, 2) - 5, 90.0))
             ax2.set_ylim(lo, min(max(105.0, np.percentile(ce, 99.5) + 2), 130))
-        h1, l1 = ax.get_legend_handles_labels()
-        h2, l2 = ax2.get_legend_handles_labels()
-        leg = ax.legend(h1 + h2, l1 + l2, fontsize=8, loc="lower left", ncol=1 if len(results) == 1 else 2)
-        leg.get_frame().set_facecolor(st["card"])
-        for t in leg.get_texts():
-            t.set_color(st["text"])
-    else:
-        _legend(ax, st, loc="lower left")
-    _finish(fig)
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels() if ax2 is not None else ([], [])
+    per = len(h1) // len(results) if results else 0
+    hs, ls = [], []
+    for i in range(len(results)):                     # 按文件排：放电、充电、库仑效率
+        hs += h1[i * per:(i + 1) * per] + h2[i:i + 1]
+        ls += l1[i * per:(i + 1) * per] + l2[i:i + 1]
+    _finish(fig, _top_legend(fig, hs, ls, st, ncol=max(per + (1 if h2 else 0), 1) if len(results) > 1 else 4))
 
 
 # ------------------------------------------------------------------ 倍率
@@ -144,8 +177,8 @@ def draw_rate(fig, results, style=None):
             ax.text((s["起始圈"] + s["结束圈"]) / 2, top * 1.07, s["倍率"], ha="center", va="center",
                     fontsize=8.5, color=st["text"])
             ax.axvline(s["结束圈"] + 0.5, color=st["border_strong"], lw=0.6, ls=":")
-    _legend(ax, st, loc="lower left")
-    _finish(fig)
+    h, lab = ax.get_legend_handles_labels()
+    _finish(fig, _top_legend(fig, h, lab, st, ncol=3) if len(results) > 1 else None)
 
 
 # ------------------------------------------------------------------ 曲线 / dQ/dV
@@ -184,6 +217,8 @@ def draw_curves(fig, results, style=None):
 
 def draw_dqdv(fig, results, style=None, vlim=None):
     unit = "mAh g$^{-1}$ V$^{-1}$" if all(r.mass for r in results) else "mAh V$^{-1}$"
+    if vlim is None:
+        vlim = auto_vrange([(c.v, c.d) for r in results for c in r.dqdv])
     ax = _overlay(fig, results, lambda r: r.dqdv, "电压 (V)", f"dQ/dV ({unit})", style, xlim=vlim)
     if ax is not None:
         ax.axhline(0, color=(style or PRINT_STYLE)["border_strong"], lw=0.6)
@@ -209,8 +244,8 @@ def draw_peaks(fig, r, style=None):
     ax1.set_xlabel("循环圈数"); ax1.set_ylabel("峰位 (V)")
     unit = "mAh g$^{-1}$ V$^{-1}$" if r.mass else "mAh V$^{-1}$"
     ax2.set_xlabel("循环圈数"); ax2.set_ylabel(f"峰高 |dQ/dV| ({unit})")
-    _legend(ax1, st, loc="best", fontsize=7)
-    _finish(fig)
+    h, lab = ax1.get_legend_handles_labels()
+    _finish(fig, _top_legend(fig, h, lab, st, ncol=7))
 
 
 def draw_heatmap(fig, r, style=None, vlim=None, cmap="viridis"):
@@ -220,19 +255,21 @@ def draw_heatmap(fig, r, style=None, vlim=None, cmap="viridis"):
     if not maps:
         return _message(fig, st, "没有可画热图的圈")
     unit = "mAh g$^{-1}$ V$^{-1}$" if r.mass else "mAh V$^{-1}$"
+    from matplotlib.ticker import MaxNLocator
     for i, (k, h) in enumerate(maps):
         ax = fig.add_subplot(1, len(maps), i + 1)
         _style(ax, st)
         z = np.ma.masked_invalid(h.z)
-        cmap_obj = matplotlib.colormaps[cmap].copy()
-        cmap_obj.set_bad("#D9DCE1")
+        cmap_obj = matplotlib.colormaps[cmap].with_extremes(bad=st["border"])     # 没有数据的格子
         y = np.asarray(h.cycles, float)
         im = ax.pcolormesh(h.v, y, z, shading="nearest", cmap=cmap_obj, vmin=h.vmin, vmax=h.vmax, rasterized=True)
         ax.set_xlabel("电压 (V)")
         ax.set_ylabel("循环圈数")
         ax.set_title(f"{KIND_LABELS[k]} |dQ/dV|", fontsize=10)
-        if vlim:
-            ax.set_xlim(*vlim)
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        lim = vlim or auto_vrange([(h.v, row) for row in h.z])
+        if lim:
+            ax.set_xlim(*lim)
         cb = fig.colorbar(im, ax=ax, pad=0.02)
         cb.set_label(unit, color=st["text"])
         cb.ax.tick_params(colors=st["text"], labelsize=8)

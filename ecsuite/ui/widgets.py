@@ -357,6 +357,13 @@ def _icon_path(kind, r):
         path.addRoundedRect(QtCore.QRectF(x + 0.14 * w, y + 0.08 * h, 0.72 * w, 0.84 * h), 0.10 * w, 0.10 * h)
         for fy in (0.32, 0.52, 0.72):
             path.moveTo(P(0.28, fy)); path.lineTo(P(0.72, fy))
+    elif kind == "cycler":           # 充放电曲线（电压平台）
+        path.moveTo(P(0.04, 0.16))
+        path.cubicTo(P(0.14, 0.62), P(0.30, 0.66), P(0.52, 0.70))
+        path.cubicTo(P(0.70, 0.73), P(0.82, 0.78), P(0.96, 0.90))
+        path.moveTo(P(0.04, 0.92))
+        path.cubicTo(P(0.20, 0.50), P(0.36, 0.46), P(0.56, 0.44))
+        path.cubicTo(P(0.74, 0.42), P(0.86, 0.34), P(0.96, 0.08))
     elif kind == "sun":
         path.addEllipse(P(0.5, 0.5), 0.2 * w, 0.2 * w)
         import math

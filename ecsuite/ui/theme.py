@@ -109,7 +109,15 @@ QLabel#Version {{ color: {c['faint']}; font-size: 8.5pt; }}
 QPushButton#InstSwitch {{ background: {c['accent_soft']}; border: 1px solid {c['banner_border']}; border-radius: 7px;
     color: {c['accent']}; font-weight: 600; font-size: 9.5pt; padding: 6px 10px; text-align: left; }}
 QPushButton#InstSwitch:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
-QPushButton#InstCard {{ background: {c['bg']}; border: 2px solid {c['border']}; border-radius: 12px; padding: 12px; }}
+QPushButton#ModeSeg {{ background: {c['card']}; border: 1px solid {c['border_strong']}; color: {c['muted']};
+    font-weight: 600; font-size: 9.5pt; padding: 5px 0px; }}
+QPushButton#ModeSeg[pos="left"] {{ border-top-left-radius: 7px; border-bottom-left-radius: 7px; border-right: none; }}
+QPushButton#ModeSeg[pos="right"] {{ border-top-right-radius: 7px; border-bottom-right-radius: 7px; }}
+QPushButton#ModeSeg:hover {{ background: {c['hover']}; }}
+QPushButton#ModeSeg:checked {{ background: {c['accent']}; border-color: {c['accent']}; color: {c['on_accent']}; }}
+QLabel#InstGroup {{ color: {c['text']}; font-size: 10.5pt; }}
+QPushButton#InstCard {{ background: {c['bg']}; border: 2px solid {c['border']}; border-radius: 12px; padding: 12px;
+    min-height: 64px; min-width: 190px; }}
 QPushButton#InstCard:hover {{ background: {c['accent_soft']}; border-color: {c['accent']}; }}
 QLabel#InstCardTitle {{ font-size: 15pt; font-weight: 700; color: {c['text']}; }}
 QLabel#InstCardSub {{ font-size: 9pt; color: {c['muted']}; }}

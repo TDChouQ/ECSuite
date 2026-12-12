@@ -7,10 +7,12 @@ from PyQt5.QtCore import Qt
 
 from .. import APP_TITLE, __version__, resource_path
 from . import theme
-from .instrument import INSTRUMENT_LABELS, instrument_label, normalize_instrument
+from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain_of, instrument_label,
+                         normalize_battery, normalize_domain, normalize_instrument)
 from .widgets import NavButton, LinkHint, Msg
 from .workers import DrtLoader
 from .pages.cv_page import CVPage
+from .pages.cycler_page import CyclerPage
 from .pages.diffusion_page import DiffusionPage
 from .pages.eis_page import EISPage
 from .pages.drt_page import DRTPage
@@ -35,22 +37,33 @@ def app_icon():
 
 
 class MainWindow(QtWidgets.QWidget):
-    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit")
+    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit", "cycler")
     instrument_changed = QtCore.pyqtSignal(str)
 
-    def __init__(self, settings=None, instrument=None):
+    # 两组页面：电化学工作站 / 电池测试仪
+    DOMAIN_PAGES = {"ec": ("method", "cv", "diffusion", "eis", "drt", "fit"), "battery": ("cycler",)}
+    DOMAIN_HOME = {"ec": "eis", "battery": "cycler"}
+
+    def __init__(self, settings=None, instrument=None, domain=None, battery=None):
         super().__init__()
         self.settings = settings or make_settings()
+        env = os.environ.get("ECSUITE_INSTRUMENT", "").strip()
         if instrument is not None:
             init_inst = normalize_instrument(instrument)
-        elif os.environ.get("ECSUITE_INSTRUMENT", "").strip():
-            init_inst = normalize_instrument(os.environ["ECSUITE_INSTRUMENT"])
+        elif env and domain_of(env) != "battery":
+            init_inst = normalize_instrument(env)
         else:
             init_inst = normalize_instrument(self.settings.value("instrument", "donghua"))
         self._instrument = init_inst
+        if domain is None:
+            domain = "battery" if env and domain_of(env) == "battery" else self.settings.value("domain", "ec")
+        self._domain = normalize_domain(domain)
+        if battery is None:
+            battery = env if domain_of(env) == "battery" else self.settings.value("battery_instrument", "land")
+        self._battery = normalize_battery(battery)
 
         self.setObjectName("Root")
-        self.setWindowTitle(f"{APP_TITLE} — {instrument_label(self._instrument)}")
+        self.setWindowTitle(f"{APP_TITLE} — {self._inst_label()}")
         self.setWindowIcon(app_icon())
         self.setMinimumSize(980, 680)
 
@@ -62,12 +75,13 @@ class MainWindow(QtWidgets.QWidget):
         self.method_page = MethodPage(self.settings, instrument=self._instrument)
         self.drt_page = DRTPage(self.settings)
         self.fit_page = FitPage(self.settings)
+        self.cycler_page = CyclerPage(self.settings, instrument=self._battery)
         self.cv_page = CVPage(self.settings, instrument=self._instrument)
         self.diff_page = DiffusionPage(self.settings)
         self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin,
                                 instrument=self._instrument)
         self.pages = dict(method=self.method_page, cv=self.cv_page, diffusion=self.diff_page,
-                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page)
+                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page, cycler=self.cycler_page)
 
         # ---------------- 侧边栏
         side = QtWidgets.QFrame()
@@ -92,43 +106,74 @@ class MainWindow(QtWidgets.QWidget):
         sl.addLayout(brand)
         sl.addSpacing(12)
 
-        # 仪器切换按钮（随时点击切换东华 / 辰华）
-        self.bt_instrument = QtWidgets.QPushButton(f"当前仪器：{instrument_label(self._instrument)} ⇄")
+        # 两组切换：电化学工作站 / 电池测试仪
+        seg = QtWidgets.QHBoxLayout()
+        seg.setSpacing(0)
+        self.bt_domain = {}
+        dgroup = QtWidgets.QButtonGroup(self)
+        dgroup.setExclusive(True)
+        for k, (dom, text) in enumerate(DOMAIN_LABELS.items()):
+            b = QtWidgets.QPushButton(text)
+            b.setObjectName("ModeSeg")
+            b.setProperty("pos", "left" if k == 0 else "right")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("电化学工作站：东华、辰华" if dom == "ec" else "电池测试仪：蓝电、新威")
+            b.clicked.connect(lambda _=False, d=dom: self.set_domain(d))
+            dgroup.addButton(b)
+            seg.addWidget(b, 1)
+            self.bt_domain[dom] = b
+        sl.addLayout(seg)
+        sl.addSpacing(6)
+
+        # 仪器切换按钮（在本组的两台仪器之间切换：东华 / 辰华，蓝电 / 新威）
+        self.bt_instrument = QtWidgets.QPushButton()
         self.bt_instrument.setObjectName("InstSwitch")
         self.bt_instrument.setCursor(Qt.PointingHandCursor)
-        self.bt_instrument.setToolTip("点击在东华与辰华工作站模式之间切换")
         self.bt_instrument.clicked.connect(self.toggle_instrument)
         sl.addWidget(self.bt_instrument)
         sl.addSpacing(12)
 
-        def section(text):
-            lb = QtWidgets.QLabel(text); lb.setObjectName("NavSection")
-            sl.addWidget(lb)
-            sl.addSpacing(2)
-
         self.nav = {}
+        self.nav_box = {}
         group = QtWidgets.QButtonGroup(self)
         group.setExclusive(True)
+        box_lay = {}
+        for dom in DOMAIN_LABELS:
+            w = QtWidgets.QWidget()
+            lay = QtWidgets.QVBoxLayout(w)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(4)
+            self.nav_box[dom] = w
+            box_lay[dom] = lay
+            sl.addWidget(w)
 
-        def nav(key, text, icon):
+        def section(dom, text, gap=True):
+            if gap:
+                box_lay[dom].addSpacing(12)
+            lb = QtWidgets.QLabel(text); lb.setObjectName("NavSection")
+            box_lay[dom].addWidget(lb)
+            box_lay[dom].addSpacing(2)
+
+        def nav(dom, key, text, icon):
             b = NavButton(text, icon)
             b.clicked.connect(lambda: self.show_page(key))
             group.addButton(b)
             self.nav[key] = b
-            sl.addWidget(b)
+            box_lay[dom].addWidget(b)
 
-        section("实验方法")
-        nav("method", "方法生成器", "method")
-        sl.addSpacing(12)
-        section("循环伏安")
-        nav("cv", "CV 分段导出", "cv")
-        nav("diffusion", "扩散系数计算", "diffusion")
-        sl.addSpacing(12)
-        section("阻抗谱")
-        nav("eis", "原位 EIS 分段", "eis")
-        sl.addWidget(LinkHint())
-        nav("drt", "DRT 分析", "drt")
-        nav("fit", "EIS 拟合", "fit")
+        section("ec", "实验方法", gap=False)
+        nav("ec", "method", "方法生成器", "method")
+        section("ec", "循环伏安")
+        nav("ec", "cv", "CV 分段导出", "cv")
+        nav("ec", "diffusion", "扩散系数计算", "diffusion")
+        section("ec", "阻抗谱")
+        nav("ec", "eis", "原位 EIS 分段", "eis")
+        box_lay["ec"].addWidget(LinkHint())
+        nav("ec", "drt", "DRT 分析", "drt")
+        nav("ec", "fit", "EIS 拟合", "fit")
+        section("battery", "充放电", gap=False)
+        nav("battery", "cycler", "充放电分析", "cycler")
         sl.addStretch(1)
 
         self.bt_theme = NavButton("深色模式", "moon", checkable=False)
@@ -150,7 +195,7 @@ class MainWindow(QtWidgets.QWidget):
         footer = QtWidgets.QFrame(); footer.setObjectName("Footer"); footer.setFixedHeight(28)
         fl = QtWidgets.QHBoxLayout(footer); fl.setContentsMargins(28, 0, 28, 0)
         self.lb_status = QtWidgets.QLabel("就绪"); self.lb_status.setObjectName("Status")
-        self.lb_inst = QtWidgets.QLabel(f"当前仪器：{instrument_label(self._instrument)}")
+        self.lb_inst = QtWidgets.QLabel(f"当前仪器：{self._inst_label()}")
         self.lb_inst.setObjectName("Status")
         fl.addWidget(self.lb_status, 1)
         fl.addWidget(self.lb_inst)
@@ -178,8 +223,11 @@ class MainWindow(QtWidgets.QWidget):
             self.restoreGeometry(geo)
         else:
             self.resize(1180, 800)
-        page = self.settings.value("ui/page", "eis")
-        self.show_page(page if page in self.pages else "eis")
+        page = self.settings.value(f"ui/page_{self._domain}", self.settings.value("ui/page", ""))
+        if page not in self.DOMAIN_PAGES[self._domain]:
+            page = self.DOMAIN_HOME[self._domain]
+        self._sync_instrument_ui()
+        self.show_page(page)
 
         # ---------------- 后台加载 DRT 计算模块
         self.loader = DrtLoader(self)
@@ -197,29 +245,87 @@ class MainWindow(QtWidgets.QWidget):
     def instrument(self) -> str:
         return self._instrument
 
+    @property
+    def domain(self) -> str:
+        return self._domain
+
+    @property
+    def battery_instrument(self) -> str:
+        return self._battery
+
+    def _inst_label(self) -> str:
+        return battery_label(self._battery) if self._domain == "battery" else instrument_label(self._instrument)
+
+    def _sync_instrument_ui(self):
+        label = self._inst_label()
+        self.bt_instrument.setText(f"当前仪器：{label} ⇄")
+        self.bt_instrument.setToolTip("点击在蓝电与新威之间切换" if self._domain == "battery"
+                                      else "点击在东华与辰华工作站之间切换")
+        self.setWindowTitle(f"{APP_TITLE} — {label}")
+        self.lb_inst.setText(f"当前仪器：{label}")
+        for dom, w in self.nav_box.items():
+            w.setVisible(dom == self._domain)
+        self.bt_domain[self._domain].setChecked(True)
+
+    def set_domain(self, dom: str, save: bool = True, page: str | None = None):
+        """切换组（电化学 / 电池）：侧边栏只显示本组页面，回到本组上次打开的页面。"""
+        dom = normalize_domain(dom)
+        if save:
+            self.settings.setValue("domain", dom)
+        if dom != self._domain:
+            self._domain = dom
+            self._sync_instrument_ui()
+            if page is None:
+                last = self.settings.value(f"ui/page_{dom}", "")
+                page = last if last in self.DOMAIN_PAGES[dom] else self.DOMAIN_HOME[dom]
+        else:
+            self._sync_instrument_ui()
+        if page is not None:
+            self.show_page(page)
+
     def set_instrument(self, name: str, save: bool = True):
+        """切换仪器；蓝电 / 新威会同时切到“电池”组，东华 / 辰华只改电化学仪器。"""
+        if domain_of(name) == "battery":
+            bat = normalize_battery(name)
+            changed = bat != self._battery
+            self._battery = bat
+            if save:
+                self.settings.setValue("battery_instrument", bat)
+            self.cycler_page.set_instrument(bat)
+            if self._domain != "battery":
+                self.set_domain("battery", save=save)
+            self._sync_instrument_ui()
+            if changed:
+                self.instrument_changed.emit(bat)
+            return
         inst = normalize_instrument(name)
         changed = inst != self._instrument
         self._instrument = inst
         if save:
             self.settings.setValue("instrument", inst)
-        label = instrument_label(inst)
-        self.bt_instrument.setText(f"当前仪器：{label} ⇄")
-        self.setWindowTitle(f"{APP_TITLE} — {label}")
-        self.lb_inst.setText(f"当前仪器：{label}")
+        self._sync_instrument_ui()
         for page in (self.method_page, self.cv_page, self.eis_page):
             page.set_instrument(inst)
         if changed:
             self.instrument_changed.emit(inst)
 
     def toggle_instrument(self):
-        self.set_instrument("chi" if self._instrument == "donghua" else "donghua", save=True)
+        if self._domain == "battery":
+            self.set_instrument("neware" if self._battery == "land" else "land", save=True)
+        else:
+            self.set_instrument("chi" if self._instrument == "donghua" else "donghua", save=True)
 
     # ---------- 导航
     def show_page(self, key):
+        dom = next(d for d, keys in self.DOMAIN_PAGES.items() if key in keys)
+        if dom != self._domain:                       # 打开另一组的页面时自动换组
+            self._domain = dom
+            self.settings.setValue("domain", dom)
+            self._sync_instrument_ui()
         self.stack.setCurrentWidget(self.pages[key])
         self.nav[key].setChecked(True)
         self.current = key
+        self.settings.setValue(f"ui/page_{dom}", key)
         if key == "eis":
             self.eis_page.refresh_params_summary()
 
@@ -267,7 +373,8 @@ class MainWindow(QtWidgets.QWidget):
         self.act_toggle = menu.addAction("显示主窗口", self.toggle_window)
         menu.addSeparator()
         for key, text in (("cv", "CV 分段导出"), ("diffusion", "扩散系数计算"),
-                          ("eis", "原位 EIS 分段"), ("drt", "DRT 分析"), ("fit", "EIS 拟合")):
+                          ("eis", "原位 EIS 分段"), ("drt", "DRT 分析"), ("fit", "EIS 拟合"),
+                          ("cycler", "充放电分析")):
             menu.addAction(text, lambda k=key: self.show_from_tray(k))
         menu.addSeparator()
         self.act_theme = menu.addAction("", self.toggle_theme)
@@ -341,7 +448,8 @@ class MainWindow(QtWidgets.QWidget):
 
     # ---------- 关闭
     def _running(self):
-        return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker, self.fit_page.worker)
+        return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker, self.fit_page.worker,
+                                  self.cycler_page.worker)
                 if w is not None and w.isRunning()]
 
     def closeEvent(self, e):
@@ -360,6 +468,7 @@ class MainWindow(QtWidgets.QWidget):
                 self._quitting = False
                 e.ignore()
                 return
+            self.cycler_page._timer.stop()
             for w in running:
                 w.stop()
             for w in running:

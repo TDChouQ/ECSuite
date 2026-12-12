@@ -166,6 +166,7 @@ def cycle_summary(cell: CellData, settings: CellSettings | None = None) -> pd.Da
 
     rates = step_rates(cell, st)
     lab_c, lab_d, lab = cycle_rate_labels(cell, rates)
+    lab_auto = list(lab)
     if st.rate_label_map:
         lab = [st.rate_label_map.get(x, x) for x in lab]
 
@@ -192,6 +193,7 @@ def cycle_summary(cell: CellData, settings: CellSettings | None = None) -> pd.Da
         "rate_chg": lab_c,
         "rate_dchg": lab_d,
         "rate": lab,
+        "rate_auto": lab_auto,          # 未经用户修改的自动标签（不导出）
         "complete": complete,
     })
     df.attrs.update({"lead": lead, "mass_g": mass, "area_cm2": area, "retention_ref": ref + 1 if ref >= 0 else None,

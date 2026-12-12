@@ -185,18 +185,16 @@ def main():
 
         splash.step("正在加载界面…")
         from ecsuite.ui.main_window import MainWindow, make_settings
-        from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup_instrument
+        from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup
         settings = make_settings()
         if needs_instrument_chooser(settings):
-            splash.step("请选择电化学工作站…")
+            splash.step("请选择仪器…")
             splash.close()
             splash = None
-            inst = resolve_startup_instrument(settings)
-        else:
-            inst = resolve_startup_instrument(settings)
+        inst, domain, battery = resolve_startup(settings)
         if splash is not None:
             splash.step("正在准备窗口…")
-        w = MainWindow(settings=settings, instrument=inst)
+        w = MainWindow(settings=settings, instrument=inst, domain=domain, battery=battery)
         marks.append(("window_built", time.perf_counter()))
         if splash is not None:
             splash.step("即将完成…")

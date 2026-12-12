@@ -217,6 +217,7 @@ def detect_peak_windows(cell: CellData, dq: DqdvSettings, pk: PeakSettings, mass
                 lo = max(lo, (vs[j - 1] + vs[j]) / 2)
             if j < len(vs) - 1:
                 hi = min(hi, (vs[j] + vs[j + 1]) / 2)
+            lo, hi = max(lo, float(g[0])), min(hi, float(g[-1]))       # 不超出数据范围
             wins.append(PeakWindow(k, round(lo, 4), round(hi, 4), vs[j], float(a[i])))
     return ref, wins
 
