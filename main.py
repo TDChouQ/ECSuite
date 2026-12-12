@@ -15,7 +15,7 @@ if sys.stderr is None:
 def selftest(report_path):
     """
     自检（打包成 exe 后用来确认计算模块都带上了）：用合成数据走一遍“原位 EIS 分段 → DRT”、
-    方法生成器和“EIS 拟合”，
+    方法生成器、“EIS 拟合”和“充放电分析”，
     把结果写到 report_path。用法：ECSuite.exe --selftest 结果文件.txt
     """
     import os
@@ -80,12 +80,14 @@ def selftest(report_path):
             )
 
             fit_ok = _selftest_fit(tmp, lines)
+            cycler_ok = _selftest_cycler(tmp, lines)
 
-            ok = len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
+            ok = (len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
+                  and cycler_ok)
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
                         f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}  "
-                        f"fit={'ok' if fit_ok else 'failed'}")
+                        f"fit={'ok' if fit_ok else 'failed'}  cycler={'ok' if cycler_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())
@@ -124,6 +126,56 @@ def _selftest_fit(tmp, lines):
                  + ", ".join(f"{k} 偏差 {v * 100:.2f}%" for k, v in dev.items())
                  + f", files={len(names)}, missing={missing})")
     return ok
+
+
+def _selftest_cycler(tmp, lines):
+    """自检“充放电分析”：新威读取库能导入；合成 3 圈数据（先放电）算汇总、dQ/dV、峰位，并导出 ZIP（含 Origin 脚本）。"""
+    import os
+    import zipfile
+    import numpy as np
+    try:
+        import NewareNDA  # noqa: F401  新威 .ndax / .nda 读取
+        from ecsuite.core.cycler import CellData, StepInfo
+        from ecsuite.core.cycler.analysis import CellSettings
+        from ecsuite.core.cycler.export import export_cycler
+        from ecsuite.core.cycler.project import AnalysisOptions, analyze
+
+        cols = {k: [] for k in ("t", "v", "i", "q", "step")}
+        steps = []
+        v_d = np.linspace(1.0, 0.01, 400)
+        q_d = 0.35 * (0.4 / (1 + np.exp((v_d - 0.20) / 0.01)) + 0.6 / (1 + np.exp((v_d - 0.10) / 0.008)))
+        q_d -= q_d[0]
+        plan = []
+        for _ in range(3):
+            plan += [("discharge", v_d, q_d, -0.4), ("charge", v_d[::-1], q_d[-1] - q_d[::-1], 0.4)]
+        for k, (kind, v, q, cur) in enumerate(plan):
+            first = len(cols["t"])
+            t0 = cols["t"][-1] if cols["t"] else 0.0
+            cols["t"] += list(t0 + 10.0 * np.arange(1, len(v) + 1))
+            cols["v"] += list(v); cols["i"] += [cur] * len(v); cols["q"] += list(q); cols["step"] += [k] * len(v)
+            steps.append(StepInfo(k, kind, kind, first_row=first, last_row=len(cols["t"]) - 1, set_rate_C=0.1))
+        t = np.array(cols["t"])
+        st = np.concatenate([10.0 * np.arange(1, len(p[1]) + 1) for p in plan])
+        q = np.array(cols["q"])
+        cell = CellData("selftest_cycler", "selftest.cex", "land", t, st, np.array(cols["v"]), np.array(cols["i"]),
+                        q, q * 0.15, np.array(cols["step"], np.int64), steps, mass_g=0.001, nominal_mAh_g=372)
+        res = analyze(cell, CellSettings.from_cell(cell), AnalysisOptions(cycles_text="1,2,3"))
+        ce = float(res.summary["ce"].iloc[1])
+        n_peaks = len(res.peak_windows)
+        out = os.path.join(tmp, "cycler.zip")
+        export_cycler([res], out, AnalysisOptions(), origin=True, log=lambda *a: None, title="selftest")
+        with zipfile.ZipFile(out) as zf:
+            names = zf.namelist()
+        need = ["循环汇总.xlsx", "dQdV.xlsx", "origin/Cycler_Origin.py"]
+        missing = [n for n in need if not any(x.endswith(n) for x in names)]
+        ok = cell.n_cycles == 3 and abs(ce - 100) < 1e-6 and n_peaks >= 4 and not missing
+        lines.append(f"cycler={'ok' if ok else 'failed'} (cycles={cell.n_cycles}, ce2={ce:.3f}%, "
+                     f"peaks={n_peaks}, files={len(names)}, missing={missing})")
+        return ok
+    except Exception:
+        import traceback
+        lines.append("cycler=failed\n" + traceback.format_exc())
+        return False
 
 
 def _startup_log(t0, marks):
@@ -185,18 +237,16 @@ def main():
 
         splash.step("正在加载界面…")
         from ecsuite.ui.main_window import MainWindow, make_settings
-        from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup_instrument
+        from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup
         settings = make_settings()
         if needs_instrument_chooser(settings):
-            splash.step("请选择电化学工作站…")
+            splash.step("请选择仪器…")
             splash.close()
             splash = None
-            inst = resolve_startup_instrument(settings)
-        else:
-            inst = resolve_startup_instrument(settings)
+        inst, domain, battery = resolve_startup(settings)
         if splash is not None:
             splash.step("正在准备窗口…")
-        w = MainWindow(settings=settings, instrument=inst)
+        w = MainWindow(settings=settings, instrument=inst, domain=domain, battery=battery)
         marks.append(("window_built", time.perf_counter()))
         if splash is not None:
             splash.step("即将完成…")

@@ -7,3 +7,4 @@ scikit-learn
 cvxopt
 PyQt5
 click
+NewareNDA
