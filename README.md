@@ -1,6 +1,6 @@
 # ECSuite 电化学数据处理工具箱
 
-把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT。
+把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。
 
 - **使用教程**：[docs/tutorial.md](docs/tutorial.md)
 - **下载 exe**：[Releases](https://github.com/TDChouQ/ECSuite/releases)。exe 没有代码签名，Windows 弹出安全提示时点“更多信息 → 仍要运行”；想以后不再提示，右键 exe → 属性 → 勾选“解除锁定”（详见[教程](docs/tutorial.md#windows-弹出安全提示)）
