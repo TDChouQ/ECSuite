@@ -764,7 +764,8 @@ TEMPLATES: dict[str, CircuitTemplate] = {
         label="自动识别（单弧 / 双弧 + 有限扩散）",
         cdc="",
         aliases={},
-        description="根据自动检测到的半圆数量，在单弧 + 有限扩散 R(Q(RWo)) 与双弧 + 有限扩散 R(QR)(Q(RWo)) 之间自动选择。",
+        description="单弧 + 有限扩散 R(Q(RWo)) 与双弧 + 有限扩散 R(QR)(Q(RWo)) 都拟合一遍，按 AICc 选更合适的"
+                    "（重叠在一起的两个弧也能分出来）。手动设了分界点时按分界点个数决定。",
     ),
     "single_arc": CircuitTemplate(
         key="single_arc",

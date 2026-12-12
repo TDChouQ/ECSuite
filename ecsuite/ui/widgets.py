@@ -347,6 +347,12 @@ def _icon_path(kind, r):
         path.cubicTo(P(0.42, 0.30), P(0.42, 0.78), P(0.52, 0.78))
         path.cubicTo(P(0.60, 0.78), P(0.60, 0.10), P(0.70, 0.10))
         path.cubicTo(P(0.82, 0.10), P(0.80, 0.86), P(0.98, 0.86))
+    elif kind == "fit":              # Nyquist 拟合曲线 + 实测散点
+        path.moveTo(P(0.06, 0.82))
+        path.cubicTo(P(0.08, 0.16), P(0.62, 0.16), P(0.64, 0.82))
+        path.lineTo(P(0.95, 0.30))
+        for fx, fy in ((0.20, 0.42), (0.48, 0.34), (0.82, 0.54)):
+            path.addEllipse(P(fx, fy), 0.075 * w, 0.075 * w)
     elif kind == "method":           # 实验步骤列表（方法生成）
         path.addRoundedRect(QtCore.QRectF(x + 0.14 * w, y + 0.08 * h, 0.72 * w, 0.84 * h), 0.10 * w, 0.10 * h)
         for fy in (0.32, 0.52, 0.72):

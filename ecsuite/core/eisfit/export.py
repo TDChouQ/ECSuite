@@ -58,10 +58,17 @@ FIT_ORIGIN_README_TEXT = """用 Origin 打开 EIS 等效电路拟合结果（需
 
 _ALIAS_ORDER = ("Rs", "Rsei", "R_HF", "R_MF", "Rct")
 _SAFE_NAME_RE = re.compile(r'[\\/:*?"<>|\s]+')
-_PLOT_RC = {
-    "font.sans-serif": ["Microsoft YaHei", "SimHei", "DejaVu Sans"],
-    "axes.unicode_minus": False,
-}
+# 中文字体：画完图后直接给每个文字对象指定（见 apply_cjk_font），不改全局 rcParams["font.sans-serif"]。
+# 导出在后台线程里画图，界面同时也在画；临时改全局设置会互相覆盖，中文可能变成方框。
+CJK_FAMILY = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+_PLOT_RC = {"axes.unicode_minus": False}
+
+
+def apply_cjk_font(fig) -> None:
+    """给图里已有的所有文字指定中文字体列表（线程安全，不影响其他模块的图）。"""
+    from matplotlib.text import Text
+    for t in fig.findobj(Text):
+        t.set_fontfamily(CJK_FAMILY)
 _GROUP_COLORS = {
     "initial": "#3C5488",
     "charge": "#E64B35",
@@ -411,6 +418,7 @@ def _plot_single_fit_png(path: Path, spec: Spectrum, res: FitResult) -> None:
         ax_res.grid(True, which="both", linestyle=":", alpha=0.35)
 
         fig.subplots_adjust(left=0.08, right=0.92, top=0.91, bottom=0.11)
+        apply_cjk_font(fig)
         fig.savefig(path, dpi=150)
 
 
@@ -524,6 +532,7 @@ def _plot_trend_png(path: Path, trend: dict[str, Any]) -> None:
         ax.set_title("主要电阻拟合参数趋势")
         ax.grid(True, linestyle=":", alpha=0.45)
         ax.legend(fontsize=8.5, loc="best", ncol=2 if len(series) > 4 else 1, framealpha=0.88)
+        apply_cjk_font(fig)          # 要在排版前指定字体，否则排版按默认字体测量中文会报缺字
         fig.tight_layout()
         fig.savefig(path, dpi=150)
 

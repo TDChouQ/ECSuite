@@ -170,6 +170,18 @@ QHeaderView::section {{ background: {c['log']}; color: {c['muted']}; border: non
     padding: 5px 8px; font-weight: 600; font-size: 9pt; }}
 QTableCornerButton::section {{ background: {c['log']}; border: none; }}
 
+/* 标签页与列表 */
+QTabWidget::pane {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 8px; top: -1px; }}
+QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 7px 16px;
+    margin-right: 2px; border: 1px solid transparent; border-top-left-radius: 7px; border-top-right-radius: 7px; }}
+QTabBar::tab:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QTabBar::tab:selected {{ background: {c['card']}; color: {c['accent']}; font-weight: 600;
+    border-color: {c['border']}; border-bottom-color: {c['card']}; }}
+QListWidget {{ background: {c['input']}; border: 1px solid {c['border']}; border-radius: 6px; outline: 0; }}
+QListWidget::item {{ padding: 4px 6px; }}
+QListWidget::item:selected {{ background: {c['accent_soft']}; color: {c['text']}; }}
+QSplitter::handle {{ background: transparent; }}
+
 /* 单选按钮 */
 QRadioButton {{ spacing: 6px; background: transparent; }}
 QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['border_strong']};
