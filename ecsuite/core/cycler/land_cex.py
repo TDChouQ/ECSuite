@@ -6,8 +6,7 @@
 --------
 蓝电没有公开 .cex 格式。下面的结构是用蓝电 LANDdt V7.4.7.6 的数据接口 LANDCex_x64.dll
 作为对照，在真实测试文件上逐点比对得出的；对照测试见 tests/test_land_cex.py。
-只支持 LANDdt V7 写出的文件（文件头偏移 6 处的格式号为 4）；更早的格式会明确报错，
-请在蓝电软件里导出 Excel 再处理。
+只支持 LANDdt V7 写出的文件（文件头偏移 6 处的格式号为 4）；更早的格式会明确报错。
 
 文件头（64 字节，小端）
   0x00  4B  魔数 10 11 09 88
@@ -16,14 +15,16 @@
   0x1A  u16 电流量程（mA）
   0x1C  f32 活性物质质量（g），未填写时为 0
   0x30  u32 测试开始时间（Unix 秒，测试电脑的本地时钟）
+  0x38  f32 标称比容量（mAh/g），用于按 C 倍率设定电流
 
 之后是 16 字节对齐的单元流，三种单元：
   数据块   aa aa ff ff <标识 4B> ... bb bb ff ff <同样 4B>（工步程序等，读取时整体跳过）
   控制记录 xx cc ff ff ...（第一个字节为 cc 或 cd）
            cd 22：一个新工步开始。+6 u16 程序里的工步号（最高位为 1），+8 u8 工步类型，
                   +12 u32 Unix 开始时间
-           其余（cc 23 / 33 / 44 / 88 等：工步参数、整点时间戳、循环标记、断电恢复）
-           不影响数据点，读取时忽略
+           cc 23：紧跟在 cd 22 后面时是该工步的设定值。+10 i16 设定电流（计数，换算同电流），
+                  +12 f32 设定倍率（C）
+           其余（cc 33 / 44 / 88 等：整点时间戳、循环标记、断电恢复）不影响数据点，读取时忽略
   数据点   +0 u32 测试时钟（0.01 s）；+4 i16 电压计数；+6 i16 电流计数；
            +8 f32 工步容量（Ah）；+12 f32 工步能量（Wh）
 
@@ -84,6 +85,8 @@ class CexStep:
     start_unix: int       # 工步开始时间（Unix 秒）
     first_row: int        # 本工步第一个数据点的行号；没有数据点时为 -1
     last_row: int         # 本工步最后一个数据点的行号；没有数据点时为 -1
+    set_rate_C: float | None = None        # 程序设定倍率（C）
+    set_current_mA: float | None = None    # 程序设定电流（mA，绝对值）
 
     @property
     def kind(self) -> str:
@@ -113,6 +116,7 @@ class CexData:
     voltage_range_V: int
     current_range_mA: int
     start_unix: int
+    nominal_mAh_g: float | None = None     # 标称比容量（mAh/g）
     warnings: list[str] = field(default_factory=list)
 
     def __len__(self) -> int:
@@ -167,12 +171,14 @@ def parse_cex_bytes(buf: bytes) -> CexData:
     if fmt != SUPPORTED_FORMAT:
         raise CexFormatError(
             f"这个 .cex 文件是较早版本的蓝电软件保存的（格式号 {fmt}），暂不支持直接读取。"
-            "请在蓝电数据软件里把它导出为 Excel 后再处理。")
+            "请用新版蓝电数据软件（LANDdt V7）打开后另存，再导入。")
     v_range = int.from_bytes(buf[0x18:0x1A], "little")
     i_range = int.from_bytes(buf[0x1A:0x1C], "little")
     if v_range == 0 or i_range == 0:
         raise CexFormatError("文件头里的量程为 0，文件可能已损坏。")
     mass = float(np.frombuffer(buf, "<f4", 1, 0x1C)[0])
+    nominal = float(np.frombuffer(buf, "<f4", 1, 0x38)[0])
+    nominal = nominal if np.isfinite(nominal) and 1.0 <= nominal <= 1e5 else None
     start_unix = int.from_bytes(buf[0x30:0x34], "little")
     warnings: list[str] = []
 
@@ -198,6 +204,26 @@ def parse_cex_bytes(buf: bytes) -> CexData:
                            int.from_bytes(u[12:16], "little")))
     if not step_marks:
         raise CexFormatError("文件里没有工步记录（测试可能还没开始）。")
+
+    # 紧跟 cd 22 的 cc 23：工步设定值
+    set_vals: dict[int, tuple[float, float]] = {}
+    ctrl_idx = np.flatnonzero(is_ctrl)
+    s_no = -1
+    prev_was_mark = False
+    for k in ctrl_idx:
+        u = units[k]
+        if u[0] == 0xCD and u[4] == 0x22:
+            s_no += 1
+            prev_was_mark = True
+            continue
+        if prev_was_mark and u[0] == 0xCC and u[4] == 0x23:
+            ub = u.tobytes()
+            rate = float(np.frombuffer(ub, "<f4", 1, 12)[0])
+            cnt = int.from_bytes(ub[10:12], "little", signed=True)
+            cur = abs(float(np.float32(np.float32(cnt) * np.float32(2 * i_range / 1000)
+                                       / np.float32(FULL_SCALE)) * np.float32(1000)))
+            set_vals[s_no] = (rate if np.isfinite(rate) and rate > 0 else None, cur if cur > 0 else None)
+        prev_was_mark = False
 
     # 逐点：丢弃回退的重复点，累加时间，划分工步
     t_raw = raw["t"].astype(np.int64)
@@ -249,7 +275,9 @@ def parse_cex_bytes(buf: bytes) -> CexData:
         steps.append(CexStep(index=s, mode=mode, mode_name=MODE_NAMES.get(mode, f"未知模式({mode})"),
                              program_step=prog, cycle=cycles[s], start_unix=unix,
                              first_row=int(idx[0]) if len(idx) else -1,
-                             last_row=int(idx[-1]) if len(idx) else -1))
+                             last_row=int(idx[-1]) if len(idx) else -1,
+                             set_rate_C=set_vals.get(s, (None, None))[0],
+                             set_current_mA=set_vals.get(s, (None, None))[1]))
 
     f32 = np.float32
     volt = (rec["v"].astype(np.float64) * (2 * v_range) / FULL_SCALE).astype(f32)
@@ -267,7 +295,7 @@ def parse_cex_bytes(buf: bytes) -> CexData:
         step=step_of,
         cycle=np.asarray(cycles, dtype=np.int64)[step_of] if len(step_of) else np.zeros(0, np.int64),
         steps=steps, mass_g=mass, voltage_range_V=v_range, current_range_mA=i_range,
-        start_unix=start_unix, warnings=warnings)
+        start_unix=start_unix, nominal_mAh_g=nominal, warnings=warnings)
 
 
 def read_cex(path) -> CexData:

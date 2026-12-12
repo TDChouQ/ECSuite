@@ -1,0 +1,164 @@
+# -*- coding: utf-8 -*-
+"""
+新威（Neware）BTS 原始数据 .ndax / .nda 的读取。
+
+数据点由 NewareNDA（BSD-3-Clause，© SES AI，https://github.com/d-cogswell/NewareNDA）解析；
+这里只做两件事：转换成 CellData，以及从 .ndax 里的 Step.xml 读标称比容量、活性物质质量和各工步的设定倍率。
+
+Step.xml（工步程序）里用到的字段：
+  Head_Info/SpecificCap   标称比容量（mAh/g）
+  Head_Info/SCQ_F         活性物质质量 ÷ 100（g）——单位没有文档，只有和程序自洽时才采用（见 _program_info）
+  StepN（Step_ID=N）/Limit/Main/Rate、Curr   设定倍率（C）、设定电流（mA）
+"""
+from __future__ import annotations
+
+import logging
+import re
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .model import CellData, StepInfo, display_name
+
+STATUS_NAMES = {
+    "CC_Chg": "恒流充电", "CC_DChg": "恒流放电", "CV_Chg": "恒压充电", "CV_DChg": "恒压放电",
+    "CCCV_Chg": "恒流恒压充电", "CCCV_DChg": "恒流恒压放电", "CP_Chg": "恒功率充电", "CP_DChg": "恒功率放电",
+    "CR_DChg": "恒阻放电", "CPCV_Chg": "恒功率恒压充电", "CPCV_DChg": "恒功率恒压放电",
+    "Rest": "静置", "Pause": "暂停", "Pulse": "脉冲", "SIM": "工况模拟", "OCV": "开路电压", "Control": "控制",
+}
+MASS_CHECK_TOL = 0.02
+
+
+def _kind(status: str) -> str:
+    if status.endswith("_DChg"):
+        return "discharge"
+    if status.endswith("_Chg"):
+        return "charge"
+    if status == "Rest":
+        return "rest"
+    return "other"
+
+
+def _float(el, path):
+    node = el.find(path) if el is not None else None
+    if node is None:
+        return None
+    try:
+        v = float(node.get("Value"))
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+def _program_info(path: Path) -> dict:
+    """读 .ndax 里的 Step.xml。读不到时返回空 dict。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            raw = zf.read("Step.xml")
+        # 文件声明为 GB2312，expat 不支持多字节编码：先解码，再去掉声明
+        text = raw.decode("gb18030", errors="replace")
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text)
+        root = ET.fromstring(text)
+    except (KeyError, zipfile.BadZipFile, ET.ParseError, OSError, LookupError, ValueError):
+        return {}
+    cfg = root.find("config")
+    if cfg is None:
+        return {}
+    head = cfg.find("Head_Info")
+    info = {"specific_cap": _float(head, "SpecificCap"), "scq_f": _float(head, "SCQ_F"), "steps": {}}
+    sinfo = cfg.find("Step_Info")
+    if sinfo is not None:
+        for st in sinfo:
+            try:
+                sid = int(st.get("Step_ID"))
+            except (TypeError, ValueError):
+                continue
+            main = st.find("Limit/Main")
+            info["steps"][sid] = {"rate": _float(main, "Rate"), "curr": _float(main, "Curr")}
+    return info
+
+
+def read_neware(path) -> CellData:
+    """读取新威 .ndax / .nda 文件（只读）。"""
+    path = Path(path)
+    try:
+        import NewareNDA
+    except ImportError as e:                                   # pragma: no cover - 打包遗漏时
+        raise RuntimeError("缺少 NewareNDA 组件，无法读取新威文件。") from e
+    logging.getLogger("newarenda").setLevel(logging.ERROR)
+    try:
+        df = NewareNDA.read(str(path), software_cycle_number=False, log_level="ERROR")
+    except Exception as e:
+        raise ValueError(f"无法读取新威文件：{e}") from e
+    if df is None or len(df) == 0:
+        raise ValueError("新威文件里没有数据点。")
+    warnings: list[str] = []
+
+    status = df["Status"].astype(str).to_numpy()
+    step_no = df["Step"].to_numpy()
+    prog_id = df["Step_Index"].to_numpy()
+    # 工步：按 Step（执行顺序）分组
+    change = np.flatnonzero(np.r_[True, step_no[1:] != step_no[:-1]])
+    bounds = np.r_[change, len(df)]
+    steps, step_of = [], np.empty(len(df), dtype=np.int64)
+    for k in range(len(change)):
+        a, b = int(bounds[k]), int(bounds[k + 1]) - 1
+        st = status[a]
+        steps.append(StepInfo(index=k, kind=_kind(st), mode_name=STATUS_NAMES.get(st, st),
+                              first_row=a, last_row=b))
+        step_of[a:b + 1] = k
+
+    kinds = np.array([s.kind for s in steps])[step_of]
+    chg_cap = df["Charge_Capacity(mAh)"].to_numpy(float)
+    dch_cap = df["Discharge_Capacity(mAh)"].to_numpy(float)
+    chg_e = df["Charge_Energy(mWh)"].to_numpy(float)
+    dch_e = df["Discharge_Energy(mWh)"].to_numpy(float)
+    cap = np.where(kinds == "charge", chg_cap, np.where(kinds == "discharge", dch_cap, 0.0))
+    eng = np.where(kinds == "charge", chg_e, np.where(kinds == "discharge", dch_e, 0.0))
+
+    ts = pd.to_datetime(df["Timestamp"])
+    secs = (ts - ts.iloc[0]).dt.total_seconds().to_numpy(float)
+    inc = np.diff(secs, prepend=secs[0])
+    if np.any(inc < 0):
+        warnings.append("测试时钟有回退（可能断电恢复），回退处的时间增量按 0 处理。")
+    time_s = np.cumsum(np.clip(inc, 0, None))
+
+    cell = CellData(
+        name=display_name(path), path=str(path), source="neware",
+        time_s=time_s, step_time_s=df["Time"].to_numpy(float),
+        voltage_V=df["Voltage"].to_numpy(float), current_mA=df["Current(mA)"].to_numpy(float),
+        capacity_mAh=np.abs(cap), energy_mWh=np.abs(eng), step=step_of, steps=steps,
+        info={"仪器": "新威", "开始时间": str(ts.iloc[0])}, warnings=warnings)
+
+    # 工步程序：标称比容量、设定倍率、质量
+    prog = _program_info(path) if path.suffix.lower() == ".ndax" else {}
+    if prog:
+        cell.nominal_mAh_g = prog.get("specific_cap") if (prog.get("specific_cap") or 0) > 0 else None
+        for s in steps:
+            p = prog["steps"].get(int(prog_id[s.first_row]))
+            if p and s.kind in ("charge", "discharge"):
+                s.set_rate_C = p["rate"] if (p["rate"] or 0) > 0 else None
+                s.set_current_mA = p["curr"] if (p["curr"] or 0) > 0 else None
+        _resolve_mass(cell, prog)
+    if cell.mass_g is None:
+        warnings.append("文件里没有可用的活性物质质量，请手动填写，否则只能算容量（mAh），不能算比容量。")
+    return cell
+
+
+def _resolve_mass(cell: CellData, prog: dict) -> None:
+    scq = prog.get("scq_f")
+    spec = cell.nominal_mAh_g
+    if not scq or scq <= 0 or not spec:
+        return
+    mass = scq * 100.0
+    checks = []
+    for s in cell.steps:
+        if s.set_rate_C and s.set_current_mA:
+            checks.append(abs(s.set_rate_C * spec * mass - s.set_current_mA) / s.set_current_mA)
+    if checks and min(checks) < MASS_CHECK_TOL:
+        cell.mass_g, cell.mass_source = mass, "file"
+    elif checks:
+        cell.warnings.append(f"工步程序里的质量（{mass * 1000:.4g} mg）和设定电流对不上，未采用，请手动填写质量。")
