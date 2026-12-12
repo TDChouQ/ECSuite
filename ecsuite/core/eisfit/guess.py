@@ -2,7 +2,10 @@
 """
 等效电路拟合的自动分段与初值估计（无界面依赖）。
 
-参考 EISMaster (MIT) segmentation.py 的平滑与寻峰思路，按 Spec 第 2 节实现：
+平滑与寻峰谷的做法（_smooth_trace、_valley_between 等）改编自 EISMaster 的 analysis/segmentation.py：
+    EISMaster  https://github.com/Jakiewbe/EISMaster
+    Copyright (c) 2026 Jakiec, MIT License（许可全文见仓库根目录 THIRD_PARTY_NOTICES.md）
+按 Spec 第 2 节实现：
 - detect_arcs(spectrum, n_arcs=None) -> ArcSplit
 - initial_guess(spectrum, circuit, splits=None) -> dict[str, float]
 - generate_seeds(circuit, base_init, warm_start=None) -> list[np.ndarray]

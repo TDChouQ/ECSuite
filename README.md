@@ -18,6 +18,7 @@
 | 扩散系数计算 | Randles–Ševčík 方程，对 i_p 与 √v 线性拟合，由阳极峰、阴极峰分别计算 D |
 | 原位 EIS 分段 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华 EIS 数据文件夹，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
 | DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
+| EIS 拟合 | 等效电路 CNLS 拟合：锂电常用模板（单弧 / 双弧 / 有限扩散 / 带电感等）、自动识别单双弧，或自定义 CDC；自动 / 手动分界点估初值；批量拟合整个原位序列并画参数趋势；导出参数汇总（xlsx / txt）、拟合曲线与图，可选 Origin 脚本 |
 
 其他：浅色 / 深色主题；右下角托盘图标（任务完成时弹出通知，可选关闭窗口时最小化到托盘）；启动画面。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -104,7 +105,7 @@ python -m pytest tests
 | 路径 | 内容 |
 |---|---|
 | `main.py` | 程序入口 |
-| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成） |
+| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
 | `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动） |
@@ -127,3 +128,5 @@ DRT 计算直接使用 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) �
    Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the regularization parameter in the distribution of relaxation times. *Journal of the Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
 
 完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite-this-work)为准。
+
+EIS 拟合的功能设计参考了 [EISMaster](https://github.com/Jakiewbe/EISMaster)（MIT 许可），自动找分界点的平滑与寻峰谷方法改编自它的代码，许可声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。CPE 有效电容按 Brug 等（*J. Electroanal. Chem.* 1984, 176, 275）的公式换算。

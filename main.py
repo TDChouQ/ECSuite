@@ -14,7 +14,8 @@ if sys.stderr is None:
 
 def selftest(report_path):
     """
-    自检（打包成 exe 后用来确认计算模块都带上了）：用合成数据走一遍“原位 EIS 分段 → DRT”，
+    自检（打包成 exe 后用来确认计算模块都带上了）：用合成数据走一遍“原位 EIS 分段 → DRT”、
+    方法生成器和“EIS 拟合”，
     把结果写到 report_path。用法：ECSuite.exe --selftest 结果文件.txt
     """
     import os
@@ -78,10 +79,13 @@ def selftest(report_path):
                 f"dh_insitu={len(dh_is)}B, dh_cv={len(dh_cv)}B)"
             )
 
-            ok = len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok
+            fit_ok = _selftest_fit(tmp, lines)
+
+            ok = len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
-                        f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}")
+                        f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}  "
+                        f"fit={'ok' if fit_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())
@@ -89,6 +93,37 @@ def selftest(report_path):
     with open(report_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(str(x) for x in lines) + "\n")
     return code
+
+
+def _selftest_fit(tmp, lines):
+    """自检“EIS 拟合”：合成双弧 + 有限扩散谱（0.5% 噪声），用 double_wo 拟合并导出 ZIP。"""
+    import os
+    import zipfile
+    import numpy as np
+    from ecsuite.core.eisfit import Spectrum, parse_cdc, fit_spectrum
+    from ecsuite.core.eisfit.export import export_results
+
+    truth = {"R1": 2.5, "CPE1-T": 2e-5, "CPE1-P": 0.88, "R2": 12.0, "CPE2-T": 5e-4, "CPE2-P": 0.85,
+             "R3": 40.0, "Wo1-R": 30.0, "Wo1-T": 8.0, "Wo1-P": 0.5}
+    circ = parse_cdc("R(QR)(Q(RWo))")
+    f = np.logspace(5, -2, 61)
+    z = circ.impedance(f, truth)
+    rng = np.random.default_rng(20261211)
+    z = z + 0.005 * np.abs(z) * (rng.standard_normal(f.size) + 1j * rng.standard_normal(f.size)) / np.sqrt(2)
+    spec = Spectrum("selftest_fit", f, z, index=1, group="charge", voltage=0.5)
+    res = fit_spectrum(spec, "double_wo")
+    dev = {k: abs(res.params[k] - truth[k]) / truth[k] for k in ("R1", "R2", "R3")}
+    out = os.path.join(tmp, "fit.zip")
+    export_results([spec], [res], out, origin=True, log=lambda *a: None, source_name="selftest")
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+    need = ["参数汇总.xlsx", "origin/EIS_Fit_Origin.py"]
+    missing = [n for n in need if not any(x.endswith(n) for x in names)]
+    ok = res.status != "失败" and max(dev.values()) < 0.03 and not missing
+    lines.append(f"fit={'ok' if ok else 'failed'} (status={res.status}, rms={res.rms_pct:.2f}%, "
+                 + ", ".join(f"{k} 偏差 {v * 100:.2f}%" for k, v in dev.items())
+                 + f", files={len(names)}, missing={missing})")
+    return ok
 
 
 def _startup_log(t0, marks):
