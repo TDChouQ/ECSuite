@@ -1,0 +1,63 @@
+# -*- coding: utf-8 -*-
+"""等效电路拟合核心引擎（电路解析、自动分段与初值、CNLS 拟合）。"""
+from .circuit import (
+    ArcInfo,
+    CDCParseError,
+    Circuit,
+    CircuitTemplate,
+    ElementInfo,
+    EXP_LOWER,
+    EXP_UPPER,
+    POS_LOWER,
+    POS_UPPER,
+    Spectrum,
+    TEMPLATES,
+    parse_cdc,
+    z_capacitor,
+    z_cpe,
+    z_inductor,
+    z_resistor,
+    z_warburg,
+    z_warburg_open,
+    z_warburg_short,
+)
+from .fit import (
+    FitResult,
+    VALID_WEIGHTINGS,
+    fit_spectrum,
+)
+from .guess import (
+    ArcSplit,
+    detect_arcs,
+    generate_seeds,
+    initial_guess,
+)
+
+__all__ = [
+    "ArcInfo",
+    "ArcSplit",
+    "CDCParseError",
+    "Circuit",
+    "CircuitTemplate",
+    "ElementInfo",
+    "EXP_LOWER",
+    "EXP_UPPER",
+    "FitResult",
+    "POS_LOWER",
+    "POS_UPPER",
+    "Spectrum",
+    "TEMPLATES",
+    "VALID_WEIGHTINGS",
+    "detect_arcs",
+    "fit_spectrum",
+    "generate_seeds",
+    "initial_guess",
+    "parse_cdc",
+    "z_capacitor",
+    "z_cpe",
+    "z_inductor",
+    "z_resistor",
+    "z_warburg",
+    "z_warburg_open",
+    "z_warburg_short",
+]
