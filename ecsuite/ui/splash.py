@@ -65,7 +65,7 @@ def paint_static(p, version=__version__):
     p.setPen(QtGui.QColor("#9AA1AD"))
     p.setFont(_font(9))
     p.drawText(QRectF(164, 138, W - 200, 22), Qt.AlignLeft | Qt.AlignVCenter,
-               f"版本 {version}   ·   CV · 扩散系数 · 原位 EIS · DRT")
+               f"版本 {version}   ·   CV · EIS · DRT · 拟合 · 充放电")
 
     p.setPen(QtGui.QPen(QtGui.QColor("#EEF0F4"), 1))
     p.drawLine(QPointF(44, 214.5), QPointF(W - 44, 214.5))

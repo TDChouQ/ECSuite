@@ -3,7 +3,7 @@
 import os
 import sys
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 APP_NAME = "ECSuite"
 APP_TITLE = "ECSuite 电化学数据处理工具箱"
 
