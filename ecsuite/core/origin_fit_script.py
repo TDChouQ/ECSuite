@@ -17,6 +17,8 @@ ECSuite 生成的 EIS 等效电路拟合 Origin 脚本：在 Origin 2021+ 里运
     图 Nyquist_fit    实测散点 + 拟合曲线（viridis 按测量顺序着色）
     图 参数趋势       有电位且 >= 2 条谱时生成，每个主要电阻一条线（charge / discharge 分开）
 """
+import math
+
 # 导出时下面这一行会换成本次的 EIS 拟合结果
 DATA_JSON = None  # @@DATA@@
 
@@ -145,6 +147,7 @@ def build_project(op, data):
     wks_params = op.new_sheet("w", lname="拟合参数")
     wks_params.name = "params"
     book_params = wks_params.get_book()
+    book_params.lname = "拟合参数"   # new_sheet 的 lname 走 LabTalk 命令行，中文会丢，这里再按对象属性设一次
     wks_params.cols = max(len(param_columns), 1)
     for col_i, col_def in enumerate(param_columns):
         key = col_def["key"]
@@ -166,6 +169,7 @@ def build_project(op, data):
     # ---- 2. 工作簿：拟合曲线（每条谱 5 列：f, Z', -Z'', Z'_fit, -Z''_fit）
     wks_curves = op.new_sheet("w", lname="拟合曲线")
     wks_curves.name = "curves"
+    wks_curves.get_book().lname = "拟合曲线"
     wks_curves.cols = max(5 * len(spectra), 1)
     for i, s in enumerate(spectra):
         label = spectrum_label(s)
@@ -186,7 +190,7 @@ def build_project(op, data):
         for i, v in enumerate(order_vals):
             color = viridis((v - vmin) / (vmax - vmin))
             base = 5 * i
-            p_exp = gl_ny.add_plot(wks_curves, coly=base + 2, colx=base + 1, type="p")
+            p_exp = gl_ny.add_plot(wks_curves, coly=base + 2, colx=base + 1, type="s")
             p_exp.color = color
             p_exp.set_cmd("-k 2", "-z 4")
             p_fit = gl_ny.add_plot(wks_curves, coly=base + 4, colx=base + 3, type="l")
@@ -212,6 +216,7 @@ def build_project(op, data):
             wks_tr.from_list(2 * i + 1, _nan(ser["y"]), lname=lbl, units="Ω", axis="Y")
 
         gp_tr = op.new_graph(lname="参数趋势", template="linesymb")
+        gp_tr.lname = "参数趋势"
         gl_tr = gp_tr[0]
         for i, ser in enumerate(trend_series):
             p = gl_tr.add_plot(wks_tr, coly=2 * i + 1, colx=2 * i, type="y")
@@ -222,6 +227,24 @@ def build_project(op, data):
         gl_tr.axis("x").title = "E / V"
         gl_tr.axis("y").title = "R / Ω"
         box_axes(gp_tr, remove_legend=False)
+        # 横轴刻度：按电位范围取 0.1 / 0.2 / 0.25 / 0.5 / 1 V 中最小且不超过 7 格的间隔，避免刻度文字挤在一起
+        xs = [v for ser in trend_series for v in _nan(ser["x"]) if v == v]
+        ys = [v for ser in trend_series for v in _nan(ser["y"]) if v == v]
+        if xs:
+            lo, hi = min(xs), max(xs)
+            span = max(hi - lo, 1e-6)
+            inc = next((c for c in (0.1, 0.2, 0.25, 0.5, 1.0, 2.0) if span / c <= 7), 5.0)
+            x0, x1 = math.floor(lo / inc) * inc, math.ceil(hi / inc) * inc
+            if x1 - x0 < inc:
+                x0, x1 = x0 - inc, x1 + inc
+            lt(gp_tr, 1, f"layer.x.from={x0:g}", f"layer.x.to={x1:g}", f"layer.x.inc={inc:g}")
+        if ys and min(ys) >= 0:
+            lt(gp_tr, 1, "layer.y.from=0")
+        # 图例放在绘图区右侧：先定字号再 legend -r，图例框才会按文字宽度重算；页面不够宽时加宽页面
+        place(gp_tr, 1, dict(left=12, top=9, width=60, height=74))
+        lt(gp_tr, 1, "legend.fsize=14", "legend -r",
+           "double need=(legend.width+250)/(1-0.74)", "if(page.width<need) page.width=need",
+           "legend.left=page.width*0.74", "legend.top=page.height*0.09")
         made["graphs"].append("参数趋势")
 
     return made
