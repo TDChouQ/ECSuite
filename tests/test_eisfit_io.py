@@ -386,7 +386,8 @@ class TestExportAndOriginFitScript:
         # 验证 Nyquist_fit 图同时包含 4 条实测散点和 4 条拟合线
         ny_graph = next(g for g in fake.graphs if g.lname == "Nyquist_fit")
         assert len(ny_graph[0].plots) == 8
-        assert [p.spec[3] for p in ny_graph[0].plots] == ["p", "l"] * 4
+        # originpro 的散点类型是 "s"（没有 "p"，用 "p" 会在真 Origin 里 KeyError）
+        assert [p.spec[3] for p in ny_graph[0].plots] == ["s", "l"] * 4
         assert len(ny_graph.layers) == 2
 
         # 关闭 origin 开关时不输出 origin/ 目录
