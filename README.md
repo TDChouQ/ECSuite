@@ -1,6 +1,6 @@
 # ECSuite 电化学数据处理工具箱
 
-把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。
+把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。另外可以直接读蓝电、新威充放电仪的原始数据，做循环、倍率、dQ/dV 和 GITT 分析。
 
 - **使用教程**：[docs/tutorial.md](docs/tutorial.md)
 - **下载 exe**：[Releases](https://github.com/TDChouQ/ECSuite/releases)。exe 没有代码签名，Windows 弹出安全提示时点“更多信息 → 仍要运行”；想以后不再提示，右键 exe → 属性 → 勾选“解除锁定”（详见[教程](docs/tutorial.md#windows-弹出安全提示)）
@@ -9,7 +9,9 @@
 
 ## 功能
 
-支持**东华**与**辰华**（CHI）双电化学工作站，侧边栏顶部可随时切换：
+功能分两组，侧边栏顶部“电化学 | 电池”随时切换，组内再切换仪器：
+
+**电化学工作站**（东华、辰华 CHI）
 
 | 页面 | 作用 |
 |---|---|
@@ -19,6 +21,12 @@
 | 原位 EIS 分段 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华 EIS 数据文件夹，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv` |
 | DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
 | EIS 拟合 | 等效电路 CNLS 拟合：锂电常用模板（单弧 / 双弧 / 有限扩散 / 带电感等）、自动识别单双弧，或自定义 CDC；自动 / 手动分界点估初值；批量拟合整个原位序列并画参数趋势；导出参数汇总（xlsx / txt）、拟合曲线与图，可选 Origin 脚本 |
+
+**电池测试仪**（蓝电 LAND、新威 Neware）
+
+| 页面 | 作用 |
+|---|---|
+| 充放电分析 | 直接读蓝电 `.cex`、新威 `.ndax / .nda`（读出活性物质质量、标称比容量和设定倍率，均可手动改）；逐圈汇总（比容量、面积容量、库仑效率、能量效率、平均 / 中值电压、极化、保持率），库仑效率方向按第一个工步自动判断或手动指定；自动识别倍率测试并分段统计（含恢复率）；所选圈的充放电曲线和 dQ/dV；dQ/dV 峰位随圈数变化和热图；GITT 扩散系数；多文件对比；导出 Excel / txt / PNG，可选 Origin 脚本 |
 
 其他：浅色 / 深色主题；右下角托盘图标（任务完成时弹出通知，可选关闭窗口时最小化到托盘）；启动画面。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -105,7 +113,7 @@ python -m pytest tests
 | 路径 | 内容 |
 |---|---|
 | `main.py` | 程序入口 |
-| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合） |
+| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
 | `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动） |

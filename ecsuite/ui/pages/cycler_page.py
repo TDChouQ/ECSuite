@@ -60,6 +60,34 @@ def _fmt(v, nd=4) -> str:
     return f"{v:.{nd}g}"
 
 
+class _ColumnScroll(QtWidgets.QScrollArea):
+    """左栏：只竖向滚动；最窄 = 内容最窄 + 竖滚动条（按当前样式实时计算，横向不裁切），最宽 470。"""
+    MAX_W = 470
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
+
+    def _min_w(self):
+        w = self.widget()
+        return (w.minimumSizeHint().width() if w else 0) + self.verticalScrollBar().sizeHint().width() + 2
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(self._min_w(), super().minimumSizeHint().height())
+
+    def sizeHint(self):
+        return QtCore.QSize(max(self._min_w(), min(self.MAX_W, 400)), super().sizeHint().height())
+
+    def event(self, e):
+        if e.type() in (QtCore.QEvent.StyleChange, QtCore.QEvent.LayoutRequest, QtCore.QEvent.Show):
+            self.setMinimumWidth(self._min_w())
+            self.setMaximumWidth(max(self.MAX_W, self._min_w()))
+        return super().event(e)
+
+
 class PlotCanvas(QtWidgets.QWidget):
     """matplotlib 画布；draw_fn(fig, style) 负责画。"""
 
@@ -121,20 +149,15 @@ class CyclerPage(Page):
         self._build_cell_card(ll)
         self._build_export_card(ll)
         ll.addStretch(1)
-        scroll = QtWidgets.QScrollArea()             # 窗口矮时左栏滚动，不挤压输入框
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll = _ColumnScroll()                     # 窗口矮时左栏滚动，不挤压输入框
         scroll.setWidget(left)
-        # 左栏最窄 = 内容最窄 + 竖滚动条，横向不裁切
-        scroll.setMinimumWidth(left.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width() + 2)
-        scroll.setMaximumWidth(max(470, scroll.minimumWidth()))
         split.addWidget(scroll)
 
         # ---------------- 右栏
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setDocumentMode(True)
         split.addWidget(self.tabs)
+        split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         self._build_cycling_tab()
         self._build_rate_tab()
