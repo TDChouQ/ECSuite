@@ -24,9 +24,12 @@ from ecsuite.core.methods import (
 
 
 # ------------------------------------------------------------------ 通用工具 & 辅助
-def _chi_ref_dir() -> Path:
-    env = os.environ.get("ECSUITE_CHI_REF", r"E:\Cage_data\CC_Study\CHI_ref")
-    p = Path(env)
+# 参考资料目录：默认是仓库上一级的 ref\（ref\chi\macros、ref\donghua），可用 ECSUITE_REF 指定。
+REF_ROOT = Path(os.environ.get("ECSUITE_REF", Path(__file__).resolve().parents[2] / "ref"))
+
+
+def _ref_dir(*parts: str) -> Path:
+    p = REF_ROOT.joinpath(*parts)
     if not p.is_dir():
         pytest.skip(f"未找到参考目录：{p}")
     return p
@@ -499,7 +502,7 @@ def test_g2_g3_g4_g5_a1_a6_core_regressions():
 
 # ------------------------------------------------------------------ Acceptance 1–3
 def test_acceptance_1_chi_cathode_vs_reference():
-    ref_file = _chi_ref_dir() / "macros" / "insitu_eis_LFP_fixed.mcr"
+    ref_file = _ref_dir("chi", "macros") / "insitu_eis_LFP_fixed.mcr"
     p = InsituParams(
         cell_type=CellType.CATHODE,
         upper=4.5,
@@ -527,7 +530,7 @@ def test_acceptance_1_chi_cathode_vs_reference():
 
 
 def test_acceptance_2_donghua_anode_vs_reference():
-    ref_file = _chi_ref_dir() / "donghua_ref" / "InsituEIS_graphite_volt_new.xml"
+    ref_file = _ref_dir("donghua") / "InsituEIS_graphite_volt_new.xml"
     p = InsituParams(
         cell_type=CellType.ANODE,
         upper=3.0,
@@ -559,7 +562,7 @@ def test_acceptance_2_donghua_anode_vs_reference():
 
 
 def test_acceptance_3_cv_chi_and_donghua_vs_reference():
-    ref_root = _chi_ref_dir()
+    chi_macros, dh_ref = _ref_dir("chi", "macros"), _ref_dir("donghua")
 
     # 3a: CHI ANODE CV vs cv_anode.mcr（忽略文件名与参考中省略的默认 si=0.001）
     p_chi = CVParams(
@@ -569,7 +572,7 @@ def test_acceptance_3_cv_chi_and_donghua_vs_reference():
         folder=r"E:\JTY\25.2.18\SG2\CV",
     )
     our_mcr = chi_macro.render_cv(build_cv_steps(p_chi), p_chi)
-    ref_mcr = (ref_root / "macros" / "cv_anode.mcr").read_text(encoding="ascii")
+    ref_mcr = (chi_macros / "cv_anode.mcr").read_text(encoding="ascii")
     b_our = _parse_chi_blocks(our_mcr)
     b_ref = _parse_chi_blocks(ref_mcr)
     assert len(b_our) == len(b_ref)
@@ -580,7 +583,7 @@ def test_acceptance_3_cv_chi_and_donghua_vs_reference():
     assert "si=0.001" in b_our[2]
 
     # 3b: Donghua ANODE CV vs cv_graphite.xml（设 qt=10）
-    ref_xml = (ref_root / "donghua_ref" / "cv_graphite.xml").read_bytes()
+    ref_xml = (dh_ref / "cv_graphite.xml").read_bytes()
     d_ref = _dump_donghua_steps(ref_xml)
 
     # 默认 end=0.01：所有生效参数完全一致（ParamId=51 在 ParamId=62="不使用" 时不生效）
