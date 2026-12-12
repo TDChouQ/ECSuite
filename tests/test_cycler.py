@@ -301,6 +301,39 @@ def _neware_files():
     return sorted(NEWARE_DIR.glob("*.ndax")) if NEWARE_DIR.is_dir() else []
 
 
+def _mass_case(prog, spec=372.0, steps=((0.2, 0.089),)):
+    from types import SimpleNamespace
+    from ecsuite.core.cycler.neware import _resolve_mass
+    cell = SimpleNamespace(nominal_mAh_g=spec, mass_g=None, mass_source=None, warnings=[],
+                           steps=[StepInfo(index=k, kind="discharge", mode_name="", set_rate_C=r, set_current_mA=c)
+                                  for k, (r, c) in enumerate(steps)])
+    _resolve_mass(cell, prog)
+    return cell
+
+
+def test_neware_mass_resolution_rules():
+    # BTS 8.0 正常文件：SCQ、SCQ_F 一致，设定电流按 3 位小数取整（0.0888 → 0.089）
+    c = _mass_case({"scq_f": 1.1936e-05, "scq": 1194})
+    assert c.mass_g == pytest.approx(1.1936e-3) and c.mass_source == "file" and not c.warnings
+    # 工步编辑器另存（RateType 103）：没有 SpecificCap 和 Rate，仍采用质量
+    c = _mass_case({"scq_f": 1.2e-05, "scq": 1200}, spec=None, steps=((None, 0.446),))
+    assert c.mass_g == pytest.approx(1.2e-3) and not c.warnings
+    # 很小的电流：取整误差超过 2%，但在 0.0005 mA 以内
+    c = _mass_case({"scq_f": 1.2e-05}, steps=((0.01, 0.004),))
+    assert c.mass_g == pytest.approx(1.2e-3)
+    # 改过质量、电流还是旧的：采用文件质量并提示
+    c = _mass_case({"scq_f": 1.5e-05, "scq": 1500}, steps=((0.2, 0.089),))
+    assert c.mass_g == pytest.approx(1.5e-3) and len(c.warnings) == 1
+    # 两处质量不一致：不采用
+    c = _mass_case({"scq_f": 1.5e-05, "scq": 1200})
+    assert c.mass_g is None and len(c.warnings) == 1
+    # 没有 SCQ、电流也对不上：不采用
+    c = _mass_case({"scq_f": 1.5e-05}, steps=((0.2, 0.089),))
+    assert c.mass_g is None and len(c.warnings) == 1
+    # 没有 SCQ_F
+    assert _mass_case({"scq": 1200}).mass_g is None
+
+
 @pytest.mark.skipif(not _neware_files(), reason="没有新威真实文件")
 def test_neware_mass_and_rate_from_program():
     for p in _neware_files():

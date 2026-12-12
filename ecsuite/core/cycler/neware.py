@@ -7,8 +7,11 @@
 
 Step.xml（工步程序）里用到的字段：
   Head_Info/SpecificCap   标称比容量（mAh/g）
-  Head_Info/SCQ_F         活性物质质量 ÷ 100（g）——单位没有文档，只有和程序自洽时才采用（见 _program_info）
-  StepN（Step_ID=N）/Limit/Main/Rate、Curr   设定倍率（C）、设定电流（mA）
+  Head_Info/SCQ           活性物质质量（µg，取整）
+  Head_Info/SCQ_F         活性物质质量（mg）× 1e-5，即质量(g) = SCQ_F × 100
+                          （BTS 8.0 的 8 个真实文件核对过：SCQ、SCQ_F 和设定电流三者一致）
+  StepN（Step_ID=N）/Limit/Main/Rate、Curr   设定倍率（C）、设定电流（mA，按 3 位小数取整）
+工步编辑器另存过的程序（RateType 103）没有 SpecificCap 和 Rate，只剩 Curr、SCQ、SCQ_F。
 """
 from __future__ import annotations
 
@@ -30,6 +33,8 @@ STATUS_NAMES = {
     "Rest": "静置", "Pause": "暂停", "Pulse": "脉冲", "SIM": "工况模拟", "OCV": "开路电压", "Control": "控制",
 }
 MASS_CHECK_TOL = 0.02
+CURR_DECIMALS_TOL = 0.0005          # BTS 按 3 位小数写 Curr（mA）
+SCQ_TOL_UG = 1.0                    # SCQ 是取整的微克数
 
 
 def _kind(status: str) -> str:
@@ -68,7 +73,8 @@ def _program_info(path: Path) -> dict:
     if cfg is None:
         return {}
     head = cfg.find("Head_Info")
-    info = {"specific_cap": _float(head, "SpecificCap"), "scq_f": _float(head, "SCQ_F"), "steps": {}}
+    info = {"specific_cap": _float(head, "SpecificCap"), "scq_f": _float(head, "SCQ_F"),
+            "scq": _float(head, "SCQ"), "steps": {}}
     sinfo = cfg.find("Step_Info")
     if sinfo is not None:
         for st in sinfo:
@@ -149,16 +155,34 @@ def read_neware(path) -> CellData:
 
 
 def _resolve_mass(cell: CellData, prog: dict) -> None:
-    scq = prog.get("scq_f")
-    spec = cell.nominal_mAh_g
-    if not scq or scq <= 0 or not spec:
+    """质量以 SCQ_F 为准。
+
+    有 SCQ（µg）时两者要一致才采用；没有 SCQ 时（较老的文件）退回到和设定电流核对。
+    采用后如果设定电流和“倍率 × 比容量 × 质量”对不上，只提示不拒绝：BTS 里改过质量后，
+    设定电流可能还是按旧质量算的，实际施加的是设定电流。
+    """
+    scq_f, scq = prog.get("scq_f"), prog.get("scq")
+    if not scq_f or scq_f <= 0:
         return
-    mass = scq * 100.0
+    mass = scq_f * 100.0
+    spec = cell.nominal_mAh_g
     checks = []
-    for s in cell.steps:
-        if s.set_rate_C and s.set_current_mA:
-            checks.append(abs(s.set_rate_C * spec * mass - s.set_current_mA) / s.set_current_mA)
-    if checks and min(checks) < MASS_CHECK_TOL:
-        cell.mass_g, cell.mass_source = mass, "file"
-    elif checks:
-        cell.warnings.append(f"工步程序里的质量（{mass * 1000:.4g} mg）和设定电流对不上，未采用，请手动填写质量。")
+    if spec:
+        for s in cell.steps:
+            if s.set_rate_C and s.set_current_mA:
+                expect = s.set_rate_C * spec * mass
+                checks.append(abs(expect - s.set_current_mA) <= max(MASS_CHECK_TOL * s.set_current_mA,
+                                                                    CURR_DECIMALS_TOL + 1e-9))
+    if scq and scq > 0:
+        if abs(scq - mass * 1e6) > SCQ_TOL_UG:
+            cell.warnings.append(f"工步程序里两处活性物质质量不一致（{scq / 1000:.4g} mg 和 "
+                                 f"{mass * 1000:.4g} mg），未采用，请手动填写质量。")
+            return
+    elif not (checks and any(checks)):
+        if checks:
+            cell.warnings.append(f"工步程序里的质量（{mass * 1000:.4g} mg）和设定电流对不上，未采用，请手动填写质量。")
+        return
+    cell.mass_g, cell.mass_source = mass, "file"
+    if checks and not any(checks):
+        cell.warnings.append(f"工步程序里的设定电流和“倍率 × 比容量 × 质量（{mass * 1000:.4g} mg）”对不上，"
+                             "可能在 BTS 里改过质量；比容量按文件里的质量计算，请核对。")
