@@ -715,7 +715,8 @@ class TestFixedParamsWeightingAndDiagnostics:
         spec_d, _ = make_noisy_spectrum("mismatch", "R(QR)(QR)", p_double, np.logspace(5, -2, 71), noise_rel=0.002, seed=307)
         res_warn = fit_spectrum(spec_d, "R(QR)")
         assert res_warn.status == "警告"
-        assert any("游程检验" in w for w in res_warn.warnings)
+        assert any("残差有明显规律" in w for w in res_warn.warnings)
+        assert res_warn.rms_pct > 3.0
 
         # 重叠双弧触发强相关（|r| > 0.98）警告
         p_overlap = {
@@ -725,10 +726,29 @@ class TestFixedParamsWeightingAndDiagnostics:
         spec_ov, circ_ov = make_noisy_spectrum("overlap", "R(QR)(QR)", p_overlap, np.logspace(5, -1, 61), noise_rel=0.005, seed=308)
         res_ov = fit_spectrum(spec_ov, circ_ov)
         assert res_ov.status == "警告"
-        assert any("强相关性" in w for w in res_ov.warnings)
+        assert any("主要电阻与其他参数强相关" in w for w in res_ov.warnings)
 
         # 点数不足应返回失败状态而非抛异常
         tiny_spec = Spectrum(name="tiny", freq=np.array([100.0, 10.0]), z=np.array([5.0 - 1j, 10.0 - 5j]))
         res_fail = fit_spectrum(tiny_spec, "R(QR)(Q(RWo))")
         assert res_fail.status == "失败"
         assert len(res_fail.warnings) >= 1
+
+
+def test_auto_picks_double_for_overlapping_arcs_and_notes_do_not_warn():
+    """重叠的两个弧：只看峰会当成单弧，自动识别要靠 AICc 选出双弧；同元件内部的耦合只作提示。"""
+    truth = {"R1": 2.0, "CPE1-T": 2e-5, "CPE1-P": 0.85, "R2": 6.0,
+             "CPE2-T": 2e-4, "CPE2-P": 0.85, "R3": 20.0, "Wo1-R": 30.0, "Wo1-T": 5.0, "Wo1-P": 0.5}
+    spec, _ = make_noisy_spectrum("overlap_auto", "R(QR)(Q(RWo))", truth, np.logspace(5, -1, 61),
+                                  noise_rel=0.003, seed=411)
+    res = fit_spectrum(spec, "auto")
+    assert res.template_key == "double_wo"
+    assert any("自动识别" in n for n in res.notes)
+    assert abs(res.params["R2"] - 6.0) / 6.0 < 0.1 and abs(res.params["R3"] - 20.0) / 20.0 < 0.05
+    assert res.rms_pct < 1.5
+    # 低频没到阻塞区时 Wo 的 R–T 强相关只出现在提示里
+    assert not any("Wo1-R–Wo1-T" in w for w in res.warnings)
+
+    # 给了一个手动分界时，自动识别直接按单弧拟合
+    res1 = fit_spectrum(spec, "auto", splits=[40])
+    assert res1.template_key == "single_wo"

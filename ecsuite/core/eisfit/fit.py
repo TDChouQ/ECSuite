@@ -31,6 +31,9 @@ from .guess import (
 )
 
 VALID_WEIGHTINGS = ("modulus", "proportional", "unit")
+RMS_WARN_PCT = 3.0          # 残差有规律且均方根超过它（%）时判“警告”
+AUTO_CANDIDATES = ("single_wo", "double_wo")
+AUTO_AICC_MARGIN = 10.0     # 自动识别：双弧的 AICc 至少比单弧低这么多才选双弧
 
 
 @dataclass
@@ -62,7 +65,9 @@ class FitResult:
     seed_index: int
     arc_split: Optional[ArcSplit]
     status: str  # "成功" | "警告" | "失败"
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)   # 会让状态变成“警告”的问题
+    notes: list[str] = field(default_factory=list)      # 仅供参考的提示（不影响状态）
+    rms_pct: float = float("nan")                       # 参与拟合各点 |Z_fit − Z_exp| / |Z_exp| 的均方根（%）
 
 
 # ------------------------------------------------------------------ 内部工具函数
@@ -459,6 +464,10 @@ def fit_spectrum(
             f"不支持的权重模式 {weighting!r}，可选值为：{', '.join(VALID_WEIGHTINGS)}。"
         )
 
+    if isinstance(circuit, str) and circuit.strip() == "auto":
+        return _fit_auto(spectrum, init=init, fixed=fixed, weighting=weighting, f_range=f_range,
+                         exclude_inductive=exclude_inductive, splits=splits, warm_start=warm_start)
+
     # 1. 解析电路与自动模式
     circ, template_key, pre_split = _resolve_circuit(spectrum, circuit, f_range, splits)
 
@@ -689,6 +698,53 @@ def fit_spectrum(
     )
 
 
+def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, splits, warm_start) -> FitResult:
+    """
+    自动识别：单弧 R(Q(RWo)) 与双弧 R(QR)(Q(RWo)) 都拟合一遍，按 AICc 选。
+    只看峰的个数会把重叠的两个弧（如石墨负极的 SEI + 电荷转移）当成一个，所以用拟合结果来判断。
+    给了手动分界时按分界的个数直接定单弧 / 双弧。
+    """
+    n_manual = None
+    if isinstance(splits, ArcSplit):
+        n_manual = len(splits.peaks) or len(splits.splits)
+    elif splits is not None:
+        n_manual = len(list(splits))
+    keys = AUTO_CANDIDATES
+    if n_manual is not None:
+        keys = (AUTO_CANDIDATES[0] if n_manual <= 1 else AUTO_CANDIDATES[1],)
+
+    def usable(mapping, circ_names):
+        return mapping if mapping and all(k in circ_names for k in mapping) else None
+
+    fits: dict[str, FitResult] = {}
+    for key in keys:
+        names = parse_cdc(TEMPLATES[key].cdc).param_names
+        ws = warm_start
+        if isinstance(ws, FitResult) and ws.template_key != key:
+            ws = None
+        elif ws is not None and not isinstance(ws, FitResult):
+            ws = usable(ws, names) if isinstance(ws, Mapping) else None
+        fx = usable(dict(fixed), names) if fixed else None
+        if fixed and fx is None and len(keys) > 1:
+            continue                           # 固定参数只适用于其中一个电路
+        it = usable(dict(init), names) if isinstance(init, Mapping) else None
+        fits[key] = fit_spectrum(spectrum, key, init=it, fixed=fx, weighting=weighting, f_range=f_range,
+                                 exclude_inductive=exclude_inductive, splits=splits, warm_start=ws)
+    if not fits:
+        raise ValueError("固定参数与自动识别的两个电路都不匹配，请先选定电路。")
+
+    single, double = fits.get(AUTO_CANDIDATES[0]), fits.get(AUTO_CANDIDATES[1])
+    chosen = single or double
+    if single is not None and double is not None:
+        double_ok = (double.status != "失败"
+                     and not any("取值上下限" in w for w in double.warnings))
+        if single.status == "失败" or (double_ok and double.aicc < single.aicc - AUTO_AICC_MARGIN):
+            chosen = double
+        chosen.notes.insert(0, f"自动识别：单弧 AICc = {single.aicc:.1f}，双弧 AICc = {double.aicc:.1f}，"
+                               f"选用{'双弧' if chosen is double else '单弧'}。")
+    return chosen
+
+
 def _assemble_result(
     *,
     spectrum: Spectrum,
@@ -723,56 +779,80 @@ def _assemble_result(
 
     derived = _compute_derived(circuit, params_dict)
 
-    # 诊断与状态判定（Spec 3）
+    # 诊断与状态判定（Spec 3）。分两级：
+    #   warnings —— 会让状态变成“警告”：主要电阻（各 R 元件）误差 > 30%、正值参数碰到上下限（参数退化）、
+    #               主要电阻与其他元件参数强相关、残差有规律且整体偏大（RMS > RMS_WARN_PCT）。
+    #   notes    —— 只作提示：其余参数误差 > 30%、指数 P 碰到上下限、同一元件内部的强相关、
+    #               残差有规律但整体很小。真实数据几乎都会有这类提示，不能据此判为不可靠。
     warnings_list: list[str] = []
+    notes_list: list[str] = []
     free_names = [circuit.param_names[int(i)] for i in free_idx]
+    primary = {e.param_names[0] for e in circuit.elements if e.symbol == "R"}
+    n_used = int(mask.sum())
+    used = np.asarray(mask, dtype=bool)
+    rel = np.hypot(res_re_pct[used], res_im_pct[used])
+    rms_pct = float(np.sqrt(np.mean(rel * rel))) if rel.size else float("nan")
 
     # 1) 参数误差 > 30%
     high_err = [
         name for name in free_names
         if (not math.isfinite(stderr_pct_dict[name])) or stderr_pct_dict[name] > 30.0
     ]
-    if high_err:
-        warnings_list.append(f"部分参数相对误差超过 30%：{', '.join(high_err)}")
+    err_main = [n for n in high_err if n in primary]
+    err_other = [n for n in high_err if n not in primary]
+    if err_main:
+        warnings_list.append(f"主要电阻的相对误差超过 30%：{', '.join(err_main)}")
+    if err_other:
+        notes_list.append(f"以下参数相对误差超过 30%，数值仅供参考：{', '.join(err_other)}")
 
-    # 2) 参数触及边界
+    # 2) 参数触及边界：正值参数（R、C、T、σ…）碰到 1e-15 / 1e12 说明该元件退化，判警告；指数 P 碰到 0.3 / 1.0 只提示
     bound_hits = _find_boundary_hits(p_full, free_idx, circuit)
-    if bound_hits:
-        warnings_list.append(f"参数触及优化边界：{', '.join(bound_hits)}")
+    log_hits = [n for n in bound_hits if circuit.is_log_param[circuit.param_names.index(n)]]
+    exp_hits = [n for n in bound_hits if n not in log_hits]
+    if log_hits:
+        warnings_list.append(f"参数碰到取值上下限（该元件可能多余或电路不合适）：{', '.join(log_hits)}")
+    if exp_hits:
+        notes_list.append(f"指数参数碰到范围边界（0.3 或 1.0）：{', '.join(exp_hits)}")
 
-    # 3) 强相关 |r| > 0.98（跳过同一 CPE 的 T–P 标度耦合：因 T 锚定在 ω=1 rad/s，高频弧数学上必然 |r|>0.98；
-    #    完整相关矩阵仍原样保存在 corr_matrix 中）
-    cpe_tp_pairs = {
-        (e.param_indices[0], e.param_indices[1])
-        for e in circuit.elements
-        if e.symbol == "Q"
-    }
-    high_corr_pairs: list[str] = []
-    max_corr = 0.0
+    # 3) 强相关 |r| > 0.98。同一元件内部（CPE 的 T–P、Wo/Ws 的 R–T–P）的耦合是公式本身决定的，只提示；
+    #    完整相关矩阵原样保存在 corr_matrix 中。
+    owner = {}
+    for e in circuit.elements:
+        for pi in e.param_indices:
+            owner[pi] = e.name
+    corr_main: list[str] = []
+    corr_other: list[str] = []
     for a in range(free_idx.size):
         ia = int(free_idx[a])
         for b in range(a + 1, free_idx.size):
             ib = int(free_idx[b])
-            if (ia, ib) in cpe_tp_pairs:
-                continue
             r_val = abs(float(corr_matrix[ia, ib]))
-            if math.isfinite(r_val) and r_val > max_corr:
-                max_corr = r_val
-            if math.isfinite(r_val) and r_val > 0.98:
-                high_corr_pairs.append(f"{circuit.param_names[ia]}–{circuit.param_names[ib]}({r_val:.3f})")
-    if high_corr_pairs:
-        warnings_list.append(
-            f"参数间存在强相关性（|r| > 0.98）：{', '.join(high_corr_pairs[:4])}"
-        )
+            if not (math.isfinite(r_val) and r_val > 0.98):
+                continue
+            na, nb = circuit.param_names[ia], circuit.param_names[ib]
+            if owner.get(ia) == owner.get(ib) and circuit.elements and any(
+                    e.symbol == "Q" and ia in e.param_indices for e in circuit.elements):
+                continue                       # CPE 的 T–P：T 锚定在 ω=1 rad/s，高频弧必然强相关，不提示
+            text = f"{na}–{nb}({r_val:.3f})"
+            if owner.get(ia) != owner.get(ib) and (na in primary or nb in primary):
+                corr_main.append(text)
+            else:
+                corr_other.append(text)
+    if corr_main:
+        warnings_list.append(f"主要电阻与其他参数强相关（|r| > 0.98），难以单独确定：{', '.join(corr_main[:4])}")
+    if corr_other:
+        notes_list.append(f"参数间强相关（|r| > 0.98）：{', '.join(corr_other[:4])}")
 
     # 4) 残差游程检验（实部和虚部分别按频率顺序检验；无噪精确拟合的机器浮点舍入残差不误报）
-    n_used = int(mask.sum())
     rms_res = math.sqrt(wss / max(res_vec.size, 1)) if math.isfinite(wss) else float("nan")
     if math.isfinite(rms_res) and rms_res > 1e-6:
         res_re_used = res_vec[:n_used]
         res_im_used = res_vec[n_used:]
         if _runs_test_fails(res_re_used) or _runs_test_fails(res_im_used):
-            warnings_list.append("残差存在明显系统性规律（游程检验未通过），等效电路可能不完全匹配。")
+            if math.isfinite(rms_pct) and rms_pct > RMS_WARN_PCT:
+                warnings_list.append(f"残差有明显规律且偏大（均方根 {rms_pct:.1f}%），等效电路可能不合适。")
+            else:
+                notes_list.append(f"残差有轻微规律（均方根 {rms_pct:.1f}%），整体拟合良好。")
 
     status = "警告" if warnings_list else "成功"
 
@@ -803,4 +883,6 @@ def _assemble_result(
         arc_split=arc_split,
         status=status,
         warnings=warnings_list,
+        notes=notes_list,
+        rms_pct=rms_pct,
     )

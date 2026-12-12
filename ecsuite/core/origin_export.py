@@ -55,30 +55,31 @@ def pack_data(records, tau, G):
                  for r, g in zip(records, G)])
 
 
-def _template():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "origin_script.py")
+def _template(template_name="origin_script.py"):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), template_name)
     with open(path, encoding="utf-8") as fh:
         return fh.read()
 
 
-def make_script(data):
+def make_script(data, template="origin_script.py"):
     """生成自带数据的脚本文本。数据以 JSON 形式嵌在脚本里（纯 ASCII），所以只需要这一个文件。"""
-    text = _template()
+    text = _template(template)
     if text.count(_MARK) != 1:
-        raise RuntimeError("origin_script.py 里没有找到数据占位行")
+        raise RuntimeError(f"{template} 里没有找到数据占位行")
     blob = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
     if "'''" in blob:
         raise ValueError("数据里含有不能嵌入脚本的字符")
     return text.replace(_MARK, "DATA_JSON = r'''" + blob + "'''")
 
 
-def write_origin_package(work_dir, data):
-    """在 work_dir/origin/ 下写出 DRT_Origin.py 和使用说明，返回脚本路径。"""
+def write_origin_package(work_dir, data, *, template="origin_script.py",
+                         script_name=SCRIPT_NAME, readme_text=README_TEXT):
+    """在 work_dir/origin/ 下写出 Origin 脚本和使用说明，返回脚本路径。"""
     folder = os.path.join(work_dir, FOLDER)
     os.makedirs(folder, exist_ok=True)
-    script = os.path.join(folder, SCRIPT_NAME)
+    script = os.path.join(folder, script_name)
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(make_script(data))
+        fh.write(make_script(data, template=template))
     with open(os.path.join(folder, README_NAME), "w", encoding="utf-8-sig", newline="\r\n") as fh:
-        fh.write(README_TEXT)
+        fh.write(readme_text)
     return script
