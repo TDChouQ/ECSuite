@@ -321,6 +321,8 @@ class FakeOrigin:
             self.xscale, self.xlim, self.ylim = "linear", None, None
             self.obj = FakeOrigin.Obj(self)
         def add_plot(self, wks, coly=-1, colx=-1, type="?"):
+            if type not in ("?", "l", "s", "y", "c", "contour"):   # 与 originpro.graph 的 plottypes 一致
+                raise KeyError(type)
             p = FakeOrigin.Plot(self, (wks.name, colx, coly, type)); self.plots.append(p); return p
         def plot_list(self): return self.plots
         def rescale(self): pass

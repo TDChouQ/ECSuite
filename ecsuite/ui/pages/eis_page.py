@@ -39,6 +39,7 @@ def _folder_first_donghua_file(folder: Path):
 
 class EISPage(Page):
     send_to_drt = QtCore.pyqtSignal(dict)       # 分段结果已写成 DRT 输入文件夹
+    send_to_fit = QtCore.pyqtSignal(dict)       # 分段结果送入 EIS 拟合页面
     goto_drt = QtCore.pyqtSignal()              # “修改参数”
     request_switch_instrument = QtCore.pyqtSignal(str)
 
@@ -131,13 +132,16 @@ class EISPage(Page):
         card.add(row)
         self.bt_send = button("拆分并送入 DRT 页面", "accent-outline", on_click=self.run_send,
                               tip="照常导出分段 ZIP，同时生成 DRT 输入文件夹，并跳到 DRT 页面，由你确认参数后开始")
+        self.bt_send_fit = button("拆分并送入拟合", "accent-outline", on_click=self.run_send_fit,
+                                  tip="照常导出分段 ZIP，同时生成含清单的输入文件夹，并跳到 EIS 拟合页面")
         self.bt_one = button("一键拆分 + DRT", "accent-outline", on_click=self.run_one_click,
                              tip="用 DRT 页面当前的参数，一次完成分段和 DRT，得到一个总压缩包")
         row = QtWidgets.QHBoxLayout(); row.setSpacing(10)
         row.addWidget(self.bt_send, 1)
-        row.addWidget(self.bt_one, 1)
+        row.addWidget(self.bt_send_fit, 1)
         card._lay.addStretch(1)
         card.add(row)
+        card.add(self.bt_one)
         two.addWidget(card, 1)
 
         # 运行
@@ -364,7 +368,7 @@ class EISPage(Page):
         self.banner.hide()
         self.log.clear()
         self.pbar.setRange(0, 0)
-        for b in (self.bt_run, self.bt_send, self.bt_one):
+        for b in (self.bt_run, self.bt_send, self.bt_send_fit, self.bt_one):
             b.setEnabled(False)
         self._stop_btn = None
         if stoppable:
@@ -392,6 +396,7 @@ class EISPage(Page):
             self.pbar.setRange(0, 1)
         self.bt_run.setEnabled(True)
         self.bt_send.setEnabled(True)
+        self.bt_send_fit.setEnabled(True)
         set_kind(self.bt_one, "accent-outline")
         self.set_drt_core(self.drt_core)
 
@@ -451,7 +456,9 @@ class EISPage(Page):
             f"<b>拆分完成</b>：共 {len(res['segments'])} 段（initial {c['initial']} / charge {c['charge']} / "
             f"discharge {c['discharge']}），已写入 {res['n']} 个 txt 和 summary.csv 到 {res['zip_path']}",
             "success",
-            [("把这次结果送入 DRT →", self.send_last), ("打开所在文件夹", lambda: reveal_in_explorer(self.last_zip))])
+            [("把这次结果送入 DRT →", self.send_last),
+             ("送入拟合 →", self.send_last_to_fit),
+             ("打开所在文件夹", lambda: reveal_in_explorer(self.last_zip))])
 
     # ---------- 2) 拆分并送入 DRT 页面
     def run_send(self):
@@ -511,6 +518,66 @@ class EISPage(Page):
             f"<b>已送入 DRT 页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
             f"discharge {g['discharge']}），DRT 输入文件夹：{res['drt_dir']}", "success")
         self.send_to_drt.emit(dict(drt_dir=res["drt_dir"], source=os.path.basename(str(res["excel"])),
+                                   count=res["count"], by_group=g, skipped=res["skipped"]))
+
+    # ---------- 2b) 拆分并送入 EIS 拟合页面
+    def run_send_fit(self):
+        if self._busy():
+            return
+        chk = self._check_inputs()
+        if not chk:
+            return
+        in_path, out_dir = chk
+        is_chi = self.instrument == "chi"
+        o = self.options()
+        base_name = in_path.name if is_chi else in_path.stem
+        header = self._log_header(in_path, out_dir / f"{base_name}_eis_txt.zip", o)
+
+        def job(log, progress, should_stop):
+            from ...core import pipeline
+            for line in header:
+                log(line)
+            if is_chi:
+                r = pipeline.chi_folder_to_drt_input(in_path, out_dir, o, log)
+            else:
+                r = pipeline.split_to_drt_input(in_path, out_dir, o, log)
+            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi)
+            return r
+
+        self._start(job, self._send_fit_done, "拆分并准备拟合输入")
+
+    def send_last_to_fit(self):
+        """把上一次拆分的结果送入 EIS 拟合页（不重新读文件）。"""
+        if self._busy() or not self.last:
+            return
+        last, o = self.last, self.options()
+        is_chi = bool(last.get("is_chi"))
+
+        def job(log, progress, should_stop):
+            from ...core import pipeline
+            if is_chi:
+                r = pipeline.chi_folder_to_drt_input(last["excel"], last["out_dir"], o, log,
+                                                     segments=last["segments"])
+            else:
+                r = pipeline.split_to_drt_input(last["excel"], last["out_dir"], o, log,
+                                                segments=last["segments"])
+            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi)
+            return r
+
+        self._start(job, self._send_fit_done, "准备拟合输入")
+
+    def _send_fit_done(self, res):
+        self.pbar.setRange(0, 1); self.pbar.setValue(1)
+        self.last = dict(segments=res["segments"], excel=res["excel"], out_dir=res["out_dir"],
+                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False))
+        self.last_zip = res.get("zip_path")
+        g = res["by_group"]
+        self.status.emit(f"原位 EIS：已送入拟合，共 {res['count']} 条谱")
+        self.notify.emit("已送入 EIS 拟合", f"共 {res['count']} 条谱，可选择电路后开始拟合", True)
+        self.banner.show_message(
+            f"<b>已送入 EIS 拟合页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
+            f"discharge {g['discharge']}），输入文件夹：{res['drt_dir']}", "success")
+        self.send_to_fit.emit(dict(drt_dir=res["drt_dir"], source=os.path.basename(str(res["excel"])),
                                    count=res["count"], by_group=g, skipped=res["skipped"]))
 
     # ---------- 3) 一键拆分 + DRT

@@ -14,6 +14,7 @@ from .pages.cv_page import CVPage
 from .pages.diffusion_page import DiffusionPage
 from .pages.eis_page import EISPage
 from .pages.drt_page import DRTPage
+from .pages.fit_page import FitPage
 from .pages.method_page import MethodPage
 
 
@@ -34,7 +35,7 @@ def app_icon():
 
 
 class MainWindow(QtWidgets.QWidget):
-    PAGES = ("method", "cv", "diffusion", "eis", "drt")
+    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit")
     instrument_changed = QtCore.pyqtSignal(str)
 
     def __init__(self, settings=None, instrument=None):
@@ -60,12 +61,13 @@ class MainWindow(QtWidgets.QWidget):
         # ---------------- 页面
         self.method_page = MethodPage(self.settings, instrument=self._instrument)
         self.drt_page = DRTPage(self.settings)
+        self.fit_page = FitPage(self.settings)
         self.cv_page = CVPage(self.settings, instrument=self._instrument)
         self.diff_page = DiffusionPage(self.settings)
         self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin,
                                 instrument=self._instrument)
         self.pages = dict(method=self.method_page, cv=self.cv_page, diffusion=self.diff_page,
-                          eis=self.eis_page, drt=self.drt_page)
+                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page)
 
         # ---------------- 侧边栏
         side = QtWidgets.QFrame()
@@ -126,6 +128,7 @@ class MainWindow(QtWidgets.QWidget):
         nav("eis", "原位 EIS 分段", "eis")
         sl.addWidget(LinkHint())
         nav("drt", "DRT 分析", "drt")
+        nav("fit", "EIS 拟合", "fit")
         sl.addStretch(1)
 
         self.bt_theme = NavButton("深色模式", "moon", checkable=False)
@@ -161,9 +164,11 @@ class MainWindow(QtWidgets.QWidget):
         self.cv_page.send_to_diffusion.connect(self._cv_to_diffusion)
         self.cv_page.request_switch_instrument.connect(self.set_instrument)
         self.eis_page.send_to_drt.connect(self._eis_to_drt)
+        self.eis_page.send_to_fit.connect(self._eis_to_fit)
         self.eis_page.goto_drt.connect(lambda: self.show_page("drt"))
         self.eis_page.request_switch_instrument.connect(self.set_instrument)
         self.drt_page.back_to_eis.connect(lambda: self.show_page("eis"))
+        self.fit_page.back_to_eis.connect(lambda: self.show_page("eis"))
         self.drt_page.params_changed.connect(self.eis_page.refresh_params_summary)
 
         # ---------------- 主题、窗口大小
@@ -226,6 +231,10 @@ class MainWindow(QtWidgets.QWidget):
         self.drt_page.receive_link(info)
         self.show_page("drt")
 
+    def _eis_to_fit(self, info):
+        self.fit_page.receive_link(info)
+        self.show_page("fit")
+
     def _drt_loaded(self, core):
         self.drt_page.set_core(core)
         self.eis_page.set_drt_core(core)
@@ -258,7 +267,7 @@ class MainWindow(QtWidgets.QWidget):
         self.act_toggle = menu.addAction("显示主窗口", self.toggle_window)
         menu.addSeparator()
         for key, text in (("cv", "CV 分段导出"), ("diffusion", "扩散系数计算"),
-                          ("eis", "原位 EIS 分段"), ("drt", "DRT 分析")):
+                          ("eis", "原位 EIS 分段"), ("drt", "DRT 分析"), ("fit", "EIS 拟合")):
             menu.addAction(text, lambda k=key: self.show_from_tray(k))
         menu.addSeparator()
         self.act_theme = menu.addAction("", self.toggle_theme)
@@ -332,7 +341,7 @@ class MainWindow(QtWidgets.QWidget):
 
     # ---------- 关闭
     def _running(self):
-        return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker)
+        return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker, self.fit_page.worker)
                 if w is not None and w.isRunning()]
 
     def closeEvent(self, e):
