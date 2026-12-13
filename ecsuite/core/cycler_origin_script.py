@@ -34,6 +34,14 @@ def _nan(values):
     return [float("nan") if v is None else v for v in values]
 
 
+def _cap_axis(prefix, units):
+    """容量轴标题。画在一张图里的几个文件单位不一样（有的有质量、有的没有）时，不能只写第一个文件的单位。"""
+    units = sorted(set(units))
+    if len(units) == 1:
+        return "%s (%s)" % (prefix, units[0].replace("mAh/g", "mAh g\\+(-1)"))
+    return "%s (mAh g\\+(-1) or mAh, see worksheet)" % prefix
+
+
 def build_project(op, data):
     """用 originpro（op）在当前项目里建工作簿和图。不依赖 numpy。返回 dict(books, graphs, warnings)。"""
     files = data.get("files", [])
@@ -142,7 +150,9 @@ def build_project(op, data):
             p.set_cmd("-k 3", "-z 4")
         g1.rescale(); g2.rescale()
         g1.axis("x").title = "Cycle number"
-        g1.axis("y").title = "Capacity (%s)" % files[0]["unit"].replace("mAh/g", "mAh g\\+(-1)")
+        g1.axis("y").title = _cap_axis("Capacity", [f["unit"] for f in files])
+        if len({f["unit"] for f in files}) > 1:
+            made["warnings"].append("循环性能图：各文件的容量单位不同（有的没有填质量），纵轴数值不能直接比较")
         place(gp, 1); place(gp, 2)
         lt(gp, 1, "layer.y.from=0", "layer.x.label.bold=0", "layer.y.label.bold=0", "layer.y.showAxes=1",
            "layer.x.showAxes=3", "layer.x2.ticks=0", "double ff=yl.font", "double fs=yl.fsize")
@@ -166,7 +176,7 @@ def build_project(op, data):
             p.set_cmd("-k 2", "-z 6")
         gl.rescale()
         gl.axis("x").title = "Cycle number"
-        gl.axis("y").title = "Reversible capacity (%s)" % rate_files[0][0]["unit"].replace("mAh/g", "mAh g\\+(-1)")
+        gl.axis("y").title = _cap_axis("Reversible capacity", [f["unit"] for f, _ in rate_files])
         box_axes(gp)
         place(gp, 1)
         legend(gp, [(1, i + 1, f["name"]) for i, (f, _) in enumerate(rate_files)], "ll", fsize=12)

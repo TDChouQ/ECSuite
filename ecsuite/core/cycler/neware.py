@@ -35,6 +35,7 @@ STATUS_NAMES = {
 MASS_CHECK_TOL = 0.02
 CURR_DECIMALS_TOL = 0.0005          # BTS 按 3 位小数写 Curr（mA）
 SCQ_TOL_UG = 1.0                    # SCQ 是取整的微克数
+PAUSE_WARN_S = 600.0                # 同一个工步里电脑时钟比工步时间多走这么久，算一次停顿
 
 
 def _kind(status: str) -> str:
@@ -87,6 +88,65 @@ def _program_info(path: Path) -> dict:
     return info
 
 
+def _restarts(df, status: np.ndarray) -> np.ndarray:
+    """每个数据点是不是“同一个工步号又从头执行了一遍”的第一个点。
+
+    NewareNDA 的一部分读法里 Step 是按工步号（Step_Index）的变化数出来的，同一个工步连续执行几遍
+    （循环体里只有这一个带数据的工步）会被并成一个工步，只剩最后一遍的末容量。重新执行的标志：
+    工步时间变小；充放电工步还要求工步内累计容量同时变小（只有时间倒退、容量接着涨的，是时钟问题，不拆）。"""
+    t = df["Time"].to_numpy(float)
+    back = np.r_[False, t[1:] < t[:-1]]
+    if not back.any():
+        return back
+    uniq, inv = np.unique(status, return_inverse=True)
+    kind = np.array([_kind(u) for u in uniq])[inv]
+    cap = np.where(kind == "charge", np.abs(df["Charge_Capacity(mAh)"].to_numpy(float)),
+                   np.where(kind == "discharge", np.abs(df["Discharge_Capacity(mAh)"].to_numpy(float)), 0.0))
+    cap_back = np.r_[False, cap[1:] < cap[:-1]]
+    is_cd = (kind == "charge") | (kind == "discharge")
+    return back & (cap_back | ~is_cd)
+
+
+def _hours(seconds: float) -> str:
+    return f"{seconds / 86400:.2f} 天" if seconds >= 86400 else f"{seconds / 3600:.1f} 小时"
+
+
+def _pause_note(inc: np.ndarray, step_time: np.ndarray, step_of: np.ndarray) -> str:
+    """测试中途停过（暂停、断电、关软件）时的读取提示；没有停顿时返回空串。
+
+    只看同一个工步内部：相邻两点的电脑时钟比工步时间多走了多少。跨工步的不看——
+    上一个工步最后一个记录点到工步结束之间本来就可能隔很久。"""
+    same = np.r_[False, step_of[1:] == step_of[:-1]]
+    extra = np.where(same, inc - np.diff(step_time, prepend=step_time[0]), 0.0)
+    gaps = extra[extra > PAUSE_WARN_S]
+    if not len(gaps):
+        return ""
+    return (f"测试中途停过 {len(gaps)} 次（共 {_hours(float(gaps.sum()))}，最长一次 {_hours(float(gaps.max()))}）。"
+            "电压–时间图和 GITT 表里的“开始时间”按电脑时钟算，包含停顿的时间；容量和 GITT 的 τ 不受影响。")
+
+
+def _cycle_number_note(cell: CellData, neware_cycle: np.ndarray) -> str:
+    """本程序的圈号和新威文件里记的循环号从哪一圈开始不一样；完全一样时返回空串。
+
+    本程序按充放电方向重新分圈（和蓝电一致），新威的循环号由工步程序里的循环工步决定，
+    有多个循环段的程序（如倍率测试）里两者会差几圈。每一圈取它第一个充放电工步的第一个点来对照。"""
+    theirs: dict[int, int] = {}
+    for s in cell.steps:
+        if s.kind in ("charge", "discharge") and s.first_row >= 0 and s.cycle >= 0 and s.cycle not in theirs:
+            try:
+                theirs[s.cycle] = int(neware_cycle[s.first_row])
+            except (TypeError, ValueError):
+                return ""
+    off = [c for c in sorted(theirs) if theirs[c] != c + 1]
+    if not off:
+        return ""
+    first, last = off[0], max(theirs)
+    text = f"第 {first + 1} 圈起和新威软件的循环号不同（这里的第 {first + 1} 圈是新威的第 {theirs[first]} 圈"
+    if last != first:
+        text += f"，第 {last + 1} 圈是新威的第 {theirs[last]} 圈"
+    return text + "）；各圈的容量不受影响"
+
+
 def read_neware(path) -> CellData:
     """读取新威 .ndax / .nda 文件（只读）。"""
     path = Path(path)
@@ -107,7 +167,11 @@ def read_neware(path) -> CellData:
     step_no = df["Step"].to_numpy()
     prog_id = df["Step_Index"].to_numpy()
     # 工步：按 Step（执行顺序）分组
-    change = np.flatnonzero(np.r_[True, step_no[1:] != step_no[:-1]])
+    new_step = np.r_[True, step_no[1:] != step_no[:-1]]
+    restart = _restarts(df, status) & ~new_step
+    if restart.any():
+        new_step |= restart
+    change = np.flatnonzero(new_step)
     bounds = np.r_[change, len(df)]
     steps, step_of = [], np.empty(len(df), dtype=np.int64)
     for k in range(len(change)):
@@ -131,6 +195,9 @@ def read_neware(path) -> CellData:
     if np.any(inc < 0):
         warnings.append("测试时钟有回退（可能断电恢复），回退处的时间增量按 0 处理。")
     time_s = np.cumsum(np.clip(inc, 0, None))
+    pause = _pause_note(inc, df["Time"].to_numpy(float), step_of)
+    if pause:
+        warnings.append(pause)
 
     cell = CellData(
         name=display_name(path), path=str(path), source="neware",
@@ -138,6 +205,10 @@ def read_neware(path) -> CellData:
         voltage_V=df["Voltage"].to_numpy(float), current_mA=df["Current(mA)"].to_numpy(float),
         capacity_mAh=np.abs(cap), energy_mWh=np.abs(eng), step=step_of, steps=steps,
         info={"仪器": "新威", "开始时间": str(ts.iloc[0])}, warnings=warnings)
+    if "Cycle" in df.columns:
+        diff = _cycle_number_note(cell, df["Cycle"].to_numpy())
+        if diff:
+            cell.info["圈号"] = diff
 
     # 工步程序：标称比容量、设定倍率、质量
     prog = _program_info(path) if path.suffix.lower() == ".ndax" else {}

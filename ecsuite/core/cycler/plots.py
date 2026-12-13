@@ -11,6 +11,8 @@ import numpy as np
 from matplotlib import cm
 from matplotlib.colors import Normalize
 
+from .analysis import capacity_for_plot
+
 KIND_LABELS = {"charge": "充电", "discharge": "放电"}
 PALETTE = ["#2F6FED", "#E64B35", "#00A087", "#B7791F", "#7E6148", "#8491B4", "#DC0000", "#4DBBD5"]
 PRINT_STYLE = {"card": "#FFFFFF", "text": "#1F2328", "border": "#D0D7DE", "border_strong": "#8C959F"}
@@ -128,10 +130,10 @@ def draw_cycling(fig, results, style=None, show_charge=True, show_discharge=True
         x = df["cycle"].to_numpy()
         spec = bool(r.mass)
         pre = f"{r.name} " if len(results) > 1 else ""
-        if show_discharge:
-            ax.plot(x, df["dchg_mAh_g" if spec else "dchg_mAh"], "o", ms=3.5, color=col, label=f"{pre}放电")
+        if show_discharge:      # 最后一圈没跑完的那半圈不画（见 analysis.capacity_for_plot）
+            ax.plot(x, capacity_for_plot(df, "dchg", spec), "o", ms=3.5, color=col, label=f"{pre}放电")
         if show_charge:
-            ax.plot(x, df["chg_mAh_g" if spec else "chg_mAh"], "o", ms=3.5, mfc="none", mew=0.9, color=col,
+            ax.plot(x, capacity_for_plot(df, "chg", spec), "o", ms=3.5, mfc="none", mew=0.9, color=col,
                     label=f"{pre}充电")
         if ax2 is not None:
             ax2.plot(x, df["ce"], "^", ms=3, color=col, alpha=0.55, label=f"{pre}库仑效率")
@@ -262,11 +264,23 @@ def draw_heatmap(fig, r, style=None, vlim=None, cmap="viridis"):
         z = np.ma.masked_invalid(h.z)
         cmap_obj = matplotlib.colormaps[cmap].with_extremes(bad=st["border"])     # 没有数据的格子
         y = np.asarray(h.cycles, float)
-        im = ax.pcolormesh(h.v, y, z, shading="nearest", cmap=cmap_obj, vmin=h.vmin, vmax=h.vmax, rasterized=True)
+        even = len(y) < 3 or bool(np.allclose(np.diff(y), y[1] - y[0]))
+        if even:
+            im = ax.pcolormesh(h.v, y, z, shading="nearest", cmap=cmap_obj, vmin=h.vmin, vmax=h.vmax, rasterized=True)
+            ax.set_ylabel("循环圈数")
+            ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        else:
+            # 圈号间隔不均匀（如 1,2,5,50）：按圈号画的话，相邻的圈会被拉宽去填空档，看起来像中间每圈都有数据。
+            # 改成一圈一行、等高排列，刻度上写真实圈号。
+            rows = np.arange(len(y), dtype=float)
+            im = ax.pcolormesh(h.v, rows, z, shading="nearest", cmap=cmap_obj, vmin=h.vmin, vmax=h.vmax,
+                               rasterized=True)
+            pick = np.unique(np.round(np.linspace(0, len(y) - 1, min(len(y), 10))).astype(int))
+            ax.set_yticks(rows[pick])
+            ax.set_yticklabels([str(int(y[j])) for j in pick])
+            ax.set_ylabel("循环圈数（不连续，一圈一行）")
         ax.set_xlabel("电压 (V)")
-        ax.set_ylabel("循环圈数")
         ax.set_title(f"{KIND_LABELS[k]} |dQ/dV|", fontsize=10)
-        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
         lim = vlim or auto_vrange([(h.v, row) for row in h.z])
         if lim:
             ax.set_xlim(*lim)

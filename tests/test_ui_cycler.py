@@ -213,3 +213,182 @@ def test_domain_switch_and_battery_chooser(qapp, tmp_path, monkeypatch):
     w2 = MainWindow(s)
     assert w2.domain == "battery" and w2.battery_instrument == "neware" and w2.instrument == "chi"
     w2.close()
+
+
+def _two_files(win, qapp, tmp_path):
+    win.show_page("cycler")
+    p = win.cycler_page
+    files = []
+    for n in ("A_rate", "B_rate"):
+        f = tmp_path / f"{n}.cex"
+        f.write_bytes(b"")
+        files.append(str(f))
+    assert p.add_paths(files) == 2
+    wait(qapp, lambda: len(p.entries) == 2 and all(e["result"] for e in p.entries) and idle(p)())
+    assert p.current == 0
+    return p
+
+
+def test_edit_then_switch_file_still_recalculates_edited_file(win, qapp, tmp_path):
+    """改完当前文件的设置、防抖还没到时就切到另一个文件：重算的仍是被改的那个文件。"""
+    p = _two_files(win, qapp, tmp_path)
+    other = p.entries[1]["result"]
+    p.ed_mass.setText("2")
+    p.ed_mass.editingFinished.emit()
+    p.tbl_files.selectRow(1)                                   # 300 ms 防抖之内
+    wait(qapp, lambda: p.current == 1 and idle(p)())
+    assert p.entries[0]["settings"].mass_g == pytest.approx(0.002)
+    assert p.entries[0]["result"].settings.mass_g == pytest.approx(0.002)
+    assert p.entries[0]["result"].summary["rev"].iloc[0] == pytest.approx(0.34 * 0.99 / 0.002, rel=1e-6)
+    assert p.entries[1]["result"] is other                     # 另一个文件没被重算
+
+    # 两个文件先后各改一次：两个都要重算
+    p.ed_mass.setText("4")
+    p.ed_mass.editingFinished.emit()
+    p.tbl_files.selectRow(0)
+    wait(qapp, lambda: p.current == 0)
+    p.ed_mass.setText("5")
+    p.ed_mass.editingFinished.emit()
+    wait(qapp, idle(p))
+    assert [e["result"].settings.mass_g for e in p.entries] == pytest.approx([0.005, 0.004])
+
+
+def test_export_waits_for_pending_recalculation(win, qapp, tmp_path, monkeypatch):
+    """改完设置马上导出：导出的是按新设置算出来的结果。"""
+    import io
+
+    import pandas as pd
+    from PyQt5 import QtWidgets
+
+    def exported(path):
+        with zipfile.ZipFile(path) as zf:
+            name = [n for n in zf.namelist() if n.endswith(".txt") and "循环汇总_1_" in n][0]
+            df = pd.read_csv(io.BytesIO(zf.read(name)), sep="\t")
+            txt = zf.read([n for n in zf.namelist() if n.endswith("设置.txt")][0]).decode("utf-8-sig")
+        col = [c for c in df.columns if c.startswith("充电比容量")][0]
+        return df[col].iloc[0], [ln for ln in txt.splitlines() if "活性物质质量" in ln][0]
+
+    p = _two_files(win, qapp, tmp_path)
+    out = tmp_path / "立刻导出.zip"
+    p.ed_mass.setText("2")
+    p.ed_mass.editingFinished.emit()
+    p.export_zip(str(out))                                     # 还在防抖里
+    wait(qapp, lambda: idle(p)() and p.last_zip == str(out))
+    cap, line = exported(out)
+    assert cap == pytest.approx(0.34 * 0.99 / 0.002, rel=1e-4) and "2" in line and p._export_after is None
+
+    # 保存对话框开着的时候后台重算：结果在选好路径之后再取
+    out2 = tmp_path / "对话框.zip"
+
+    def fake_dialog(*a, **k):
+        t0 = time.time()
+        while time.time() - t0 < 1.0:                          # 对话框有自己的事件循环
+            qapp.processEvents()
+            time.sleep(0.01)
+        return str(out2), "ZIP (*.zip)"
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(fake_dialog))
+    p.ed_mass.setText("4")
+    p.ed_mass.editingFinished.emit()
+    p.export_zip()
+    wait(qapp, lambda: idle(p)() and p.last_zip == str(out2))
+    cap, line = exported(out2)
+    assert cap == pytest.approx(0.34 * 0.99 / 0.004, rel=1e-4) and "4" in line
+
+
+def test_export_reports_checked_files_without_result(win, qapp, tmp_path, monkeypatch):
+    """勾选了但没有结果的文件：导出时说明，不悄悄跳过；重算出错时不拿旧结果导出。"""
+    from ecsuite.ui.pages import cycler_page
+
+    p = _two_files(win, qapp, tmp_path)
+    p.entries[1]["result"] = None                              # 例如这个文件计算出错
+    out = tmp_path / "少一个.zip"
+    p.export_zip(str(out))
+    wait(qapp, lambda: idle(p)() and p.last_zip == str(out))
+    assert p._export_skipped == ["B_rate"]
+    assert p.banner.property("kind") == "warn" and "B_rate" in p.banner.label.text()
+    with zipfile.ZipFile(out) as zf:
+        assert not any("B_rate" in n for n in zf.namelist()) and any("A_rate" in n for n in zf.namelist())
+
+    p.entries[0]["result"] = None                              # 一个结果都没有：提示并且不导出
+    Msg.history.clear()
+    p.export_zip(str(tmp_path / "空.zip"))
+    wait(qapp, idle(p))
+    assert Msg.history and not (tmp_path / "空.zip").exists()
+
+    # 重算出错：等着导出的那一次取消
+    p.schedule("all")
+    wait(qapp, lambda: idle(p)() and all(e["result"] for e in p.entries))
+    old = p.entries[0]["result"]
+
+    def boom(*a, **k):
+        raise ValueError("模拟计算出错")
+
+    monkeypatch.setattr(cycler_page, "analyze", boom)
+    p.ed_mass.setText("3")
+    p.ed_mass.editingFinished.emit()
+    bad = tmp_path / "不该有.zip"
+    p.export_zip(str(bad))
+    wait(qapp, idle(p))
+    assert p._export_after is None and not bad.exists() and p.last_zip == str(out)
+    assert p.entries[0]["result"] is old and p.banner.property("kind") == "error"
+
+
+def test_settings_fields_and_gitt_length_display(win, qapp, tmp_path):
+    """没改过的设置框不回写质量；偶数平滑窗口、拟合窗口上限在控件上改成实际用的值；GITT 页显示当前的扩散长度。"""
+    win.show_page("cycler")
+    p = win.cycler_page
+    files = []
+    for n in ("A_rate", "B_gitt"):
+        f = tmp_path / f"{n}.cex"
+        f.write_bytes(b"")
+        files.append(str(f))
+    assert p.add_paths(files) == 2
+    wait(qapp, lambda: len(p.entries) == 2 and all(e["result"] for e in p.entries) and idle(p)())
+
+    # 文件里的质量有 9 位有效数字，文本框只显示 6 位
+    e = p.entries[0]
+    exact = 1.21759996e-3
+    e["cell"].mass_g, e["cell"].mass_source, e["settings"].mass_g = exact, "file", exact
+    p._select(0)
+    assert p.ed_mass.text() == "1.2176"
+    p.ed_area.setText("1.13")                                  # 改的是面积
+    p.ed_area.editingFinished.emit()
+    p.ed_mass.editingFinished.emit()                           # 质量框只是失去焦点
+    wait(qapp, idle(p))
+    assert e["settings"].mass_g == exact and e["settings"].area_cm2 == pytest.approx(1.13)
+    p.ed_mass.setText("2")
+    p.ed_mass.editingFinished.emit()
+    wait(qapp, idle(p))
+    assert e["settings"].mass_g == pytest.approx(0.002)
+    p.bt_mass_reset.click()                                    # “用文件里的”：回到文件里的原值
+    wait(qapp, idle(p))
+    assert e["settings"].mass_g == exact and e["result"].settings.mass_g == exact
+
+    # 平滑窗口填偶数：框里显示实际用的奇数
+    p.sp_win.setValue(8)
+    wait(qapp, idle(p))
+    assert p.sp_win.value() == 9 and p.opts.dqdv.smooth_window == 9 and p.settings.value("cycler/smooth") == 9
+    # 拟合窗口上限小于下限：框里显示实际用的上限
+    p.sp_flo.setValue(0.6)
+    p.sp_fhi.setValue(0.3)
+    wait(qapp, idle(p))
+    assert p.sp_fhi.value() == pytest.approx(0.65) and p.opts.gitt.fit_hi == pytest.approx(0.65)
+
+    # GITT 页：参数不够时说缺什么，够了以后显示 L 的数值，并提醒参数对所有文件通用
+    p.tbl_files.selectRow(1)
+    wait(qapp, lambda: p.current == 1)
+    p.tabs.setCurrentIndex(5)
+    wait(qapp, idle(p))
+    assert "还不能算扩散系数" in p.lb_gitt_L.text() and "对所有文件通用" in p.lb_gitt_L.text()
+    p.ed_area.setText("1")
+    p.ed_area.editingFinished.emit()
+    p.ed_rho.setText("2.2")
+    p.ed_rho.editingFinished.emit()
+    wait(qapp, lambda: idle(p)() and p.entries[1]["result"].gitt["D (cm²/s)"].notna().all())
+    L_um = 0.0015 / 2.2 / 1.0 * 1e4
+    assert f"L = {L_um:.4g} µm" in p.lb_gitt_L.text() and "ρ = 2.2 g/cm³" in p.lb_gitt_L.text()
+    assert f"{L_um:.4g} µm" in p.entries[1]["result"].gitt_note
+    p.tbl_files.selectRow(0)                                   # 没有 GITT 的文件：这一行为空
+    wait(qapp, lambda: p.current == 0 and idle(p)())
+    assert p.lb_gitt_L.text() == ""

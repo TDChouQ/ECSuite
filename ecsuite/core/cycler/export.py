@@ -33,7 +33,7 @@ from ... import __version__ as ECSUITE_VERSION
 from .. import origin_export
 from ..eisfit.export import apply_cjk_font
 from . import plots
-from .analysis import CE_MODE_LABELS, COLUMNS
+from .analysis import CE_MODE_LABELS, COLUMNS, capacity_for_plot
 from .project import AnalysisOptions, CellResult
 
 ORIGIN_SCRIPT_NAME = "Cycler_Origin.py"
@@ -103,6 +103,8 @@ def summary_table(r: CellResult) -> pd.DataFrame:
     cols = dict(COLUMNS)
     cols["rev"] = f"可逆容量 ({df.attrs.get('rev_unit')}，取{rev_kind})"
     df["complete"] = np.where(df["complete"], "是", "否")
+    if len(df) and df.attrs.get("tail_partial"):
+        df.loc[df.index[-1], "complete"] = "否（未跑完）"
     keep = [c for c in COLUMNS if not (c in ("chg_mAh_g", "dchg_mAh_g") and not r.mass)
             and not (c in ("chg_mAh_cm2", "dchg_mAh_cm2") and not r.settings.area_cm2)]
     return df[keep].rename(columns=cols)
@@ -116,6 +118,18 @@ def overview_table(results: list[CellResult]) -> pd.DataFrame:
         row["倍率识别"] = r.rate.note
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+RATE_CAP_COLUMNS = ("平均可逆容量", "标准差", "最后一圈容量")
+
+
+def rate_table(r: CellResult) -> pd.DataFrame:
+    """倍率段表，容量几列的表头带单位（界面和导出共用）。"""
+    return r.rate.segments.rename(columns={c: f"{c} ({r.cap_unit})" for c in RATE_CAP_COLUMNS})
+
+
+def dqdv_unit_text(r: CellResult) -> str:
+    return "mAh/g/V" if r.mass else "mAh/V"
 
 
 def rate_compare_table(results: list[CellResult]) -> pd.DataFrame | None:
@@ -141,7 +155,7 @@ def curves_table(r: CellResult) -> pd.DataFrame:
 
 
 def dqdv_table(r: CellResult) -> pd.DataFrame:
-    unit = "mAh/g/V" if r.mass else "mAh/V"
+    unit = dqdv_unit_text(r)
     cols = []
     for c in r.dqdv:
         lab = f"第{c.cycle}圈{plots.KIND_LABELS[c.kind]}"
@@ -155,19 +169,22 @@ def peaks_table(r: CellResult) -> pd.DataFrame:
     data = {"圈数": tr.cycles}
     for j, w in enumerate(tr.windows):
         data[f"{w.name} 峰位 (V)"] = tr.pos[:, j]
-        data[f"{w.name} 峰高"] = tr.height[:, j]
+        data[f"{w.name} 峰高 ({dqdv_unit_text(r)})"] = tr.height[:, j]
     return pd.DataFrame(data)
 
 
 def peak_windows_table(r: CellResult) -> pd.DataFrame:
     return pd.DataFrame([{"峰": w.name, "方向": plots.KIND_LABELS[w.kind], "窗口下限 (V)": w.lo,
-                          "窗口上限 (V)": w.hi, f"参考圈峰位 (V)": w.ref_v, "参考圈峰高": w.ref_h}
+                          "窗口上限 (V)": w.hi, f"参考圈峰位 (V)": w.ref_v,
+                          f"参考圈峰高 ({dqdv_unit_text(r)})": w.ref_h}
                          for w in r.peak_windows])
 
 
-def heatmap_table(h) -> pd.DataFrame:
+def heatmap_table(h, unit: str = "") -> pd.DataFrame:
+    """热图矩阵：一行一圈、一列一个电压，数值是 |dQ/dV|（单位写在左上角的表头里）。"""
     df = pd.DataFrame(h.z, columns=[f"{v:.4f}" for v in h.v])
-    df.insert(0, "圈数 \\ 电压 (V)", h.cycles)
+    corner = "圈数 \\ 电压 (V)" + (f"；数值 |dQ/dV| ({unit})" if unit else "")
+    df.insert(0, corner, h.cycles)
     return df
 
 
@@ -188,8 +205,13 @@ def settings_lines(results: list[CellResult], opts: AnalysisOptions) -> list[str
             f"  保持率参考圈：{r.summary.attrs.get('retention_ref')}",
             f"  倍率识别：{r.rate.note}",
         ]
+        for note in r.summary.attrs.get("notes", []):
+            lines.append(f"  说明：{note}")
         if s.rate_label_map:
-            lines.append("  倍率标签修改：" + "；".join(f"{a} → {b}" for a, b in s.rate_label_map.items()))
+            stale = set(r.summary.attrs.get("rate_renames_stale", []))
+            live = [f"{a} → {b}" for a, b in s.rate_label_map.items() if a not in stale]
+            if live:
+                lines.append("  倍率标签修改：" + "；".join(live))
         lines.append(f"  dQ/dV 峰窗口：{'手动' if s.peak_windows else '自动'}（参考圈 {r.peak_ref}）")
         if r.gitt is not None:
             lines.append(f"  GITT：{r.gitt_note}")
@@ -232,8 +254,8 @@ def pack_origin_data(results: list[CellResult]) -> dict:
         item = {
             "index": i, "name": r.name, "unit": r.cap_unit,
             "cycle": _clean(df["cycle"]),
-            "chg": _clean(df["chg_mAh_g" if spec else "chg_mAh"]),
-            "dchg": _clean(df["dchg_mAh_g" if spec else "dchg_mAh"]),
+            "chg": _clean(capacity_for_plot(df, "chg", spec)),         # 最后一圈没跑完的半圈不画
+            "dchg": _clean(capacity_for_plot(df, "dchg", spec)),
             "rev": _clean(df["rev"]), "ce": _clean(df["ce"]), "retention": _clean(df["retention"]),
             "rate": [str(x) for x in df["rate"]],
             "is_rate": bool(r.rate.is_rate_test),
@@ -283,7 +305,7 @@ def export_cycler(results: list[CellResult], out_zip, opts: AnalysisOptions, *, 
         ov = overview_table(results)
         books["循环汇总"] = [("总览", ov)] + [(_sheet(i, r.name), summary_table(r)) for i, r in enumerate(results, 1)]
 
-        rate_sheets = [(_sheet(i, r.name), r.rate.segments) for i, r in enumerate(results, 1) if len(r.rate.segments)]
+        rate_sheets = [(_sheet(i, r.name), rate_table(r)) for i, r in enumerate(results, 1) if len(r.rate.segments)]
         cmp = rate_compare_table(results)
         if cmp is not None:
             rate_sheets.insert(0, ("对比", cmp))
@@ -300,7 +322,8 @@ def export_cycler(results: list[CellResult], out_zip, opts: AnalysisOptions, *, 
                 dq.append((_sheet(i, r.name, "峰位"), peaks_table(r)))
             for k, h in r.heatmaps.items():
                 if h is not None:
-                    dq.append((_sheet(i, r.name, "热图" + plots.KIND_LABELS[k]), heatmap_table(h)))
+                    dq.append((_sheet(i, r.name, "热图" + plots.KIND_LABELS[k]),
+                               heatmap_table(h, dqdv_unit_text(r))))
         books["dQdV"] = dq
         gitt = [(_sheet(i, r.name), r.gitt) for i, r in enumerate(results, 1) if r.gitt is not None and len(r.gitt)]
         if gitt:

@@ -136,10 +136,12 @@ def dqdv(q: np.ndarray, v: np.ndarray, kind: str, st: DqdvSettings, mass_g: floa
         w = min(w, len(d) - (1 - len(d) % 2))
         if w > st.smooth_order + 1:
             d = savgol_filter(d, w, min(st.smooth_order, w - 1))
+    # 充电支应当 ≥ 0、放电支（电压升序时）应当 ≤ 0。平滑在尖峰两侧会产生反号的旁瓣，
+    # 这里截成 0；不能取绝对值，否则旁瓣会变成和主峰同号的假峰。
     if kind == "charge":
-        d = np.abs(d)
+        d = np.maximum(d, 0.0)
     else:
-        d = -np.abs(d) if st.negate_discharge else np.abs(d)
+        d = np.minimum(d, 0.0) if st.negate_discharge else np.maximum(-d, 0.0)
     return grid, d
 
 
@@ -175,7 +177,8 @@ class PeakWindow:
     lo: float            # 电压窗口（V）
     hi: float
     ref_v: float         # 参考圈峰位
-    ref_h: float         # 参考圈峰高（绝对值）
+    ref_h: float         # 参考圈峰高（绝对值）；参考圈在窗口里没有峰时为 0
+    min_h: float = 0.0   # 峰高下限（绝对值）：参考圈在窗口里没有峰时，低于它的起伏不算峰
 
     @property
     def name(self) -> str:
@@ -191,12 +194,57 @@ class PeakSettings:
     min_rel_height: float = 0.10     # 窗口内峰高 < 参考峰高 × 该值时记为空
 
 
-def detect_peak_windows(cell: CellData, dq: DqdvSettings, pk: PeakSettings, mass_g: float | None,
-                        n_cycles: int, complete=None) -> tuple[int, list[PeakWindow]]:
-    """在参考圈上找峰，给出每个峰的电压窗口。返回 (实际参考圈, 窗口列表)。"""
+def resolve_ref_cycle(pk: PeakSettings, n_cycles: int, complete=None) -> int:
+    """实际用的找峰参考圈：设定的圈不存在或不完整时用第 2 圈（只有 1 圈时用第 1 圈）。"""
     ref = pk.ref_cycle
     if not (1 <= ref <= n_cycles) or (complete is not None and not complete[ref - 1]):
         ref = 2 if n_cycles >= 2 else 1
+    return ref
+
+
+def _window_peak(g: np.ndarray, a: np.ndarray, lo: float, hi: float):
+    """窗口 [lo, hi] 内 |dQ/dV| 最大的点的下标；窗口内点太少、或最大值落在窗口边上且边外更高
+    （说明不是窗口内的峰）时返回 None。"""
+    m = (g >= lo) & (g <= hi)
+    if m.sum() < 3:
+        return None
+    sub = np.flatnonzero(m)
+    i = sub[int(np.argmax(a[sub]))]
+    if i in (sub[0], sub[-1]):
+        nb = i - 1 if i == sub[0] else i + 1
+        if 0 <= nb < len(a) and a[nb] >= a[i]:
+            return None
+    return int(i)
+
+
+def fill_window_refs(cell: CellData, windows: list[PeakWindow], ref: int, dq: DqdvSettings, pk: PeakSettings,
+                     mass_g: float | None) -> list[PeakWindow]:
+    """手动改过的峰窗口：参考峰位、参考峰高在参考圈（从 1 起）上重新取。
+
+    参考圈在窗口里有够格的峰（不低于这条曲线最大值 × 找峰突出度）时，和自动找峰一样记下峰位、峰高。
+    没有时参考峰位取窗口中点、参考峰高记 0，并把峰高下限定为找峰门槛：之后各圈里低于门槛的起伏
+    不算峰（否则窗口里的噪声最大值会被当成峰位）。"""
+    out, cache = [], {}
+    for w in windows:
+        if w.kind not in cache:
+            q, v = half_cycle(cell, ref - 1, w.kind)
+            cache[w.kind] = dqdv(q, v, w.kind, dq, mass_g)
+        g, d = cache[w.kind]
+        ref_v, ref_h, min_h = (w.lo + w.hi) / 2, 0.0, 0.0
+        if len(g):
+            a = np.abs(d)
+            min_h = pk.prominence * float(a.max())
+            i = _window_peak(g, a, w.lo, w.hi)
+            if i is not None and a[i] > 0 and a[i] >= min_h:
+                ref_v, ref_h, min_h = float(g[i]), float(a[i]), 0.0
+        out.append(PeakWindow(w.kind, w.lo, w.hi, ref_v, ref_h, min_h))
+    return out
+
+
+def detect_peak_windows(cell: CellData, dq: DqdvSettings, pk: PeakSettings, mass_g: float | None,
+                        n_cycles: int, complete=None) -> tuple[int, list[PeakWindow]]:
+    """在参考圈上找峰，给出每个峰的电压窗口。返回 (实际参考圈, 窗口列表)。"""
+    ref = resolve_ref_cycle(pk, n_cycles, complete)
     wins: list[PeakWindow] = []
     for k in ("charge", "discharge"):
         q, v = half_cycle(cell, ref - 1, k)
@@ -256,18 +304,9 @@ def track_peaks(cell: CellData, cycles: list[int], windows: list[PeakWindow], dq
             g, d = cache[key]
             if not len(g):
                 continue
-            m = (g >= w.lo) & (g <= w.hi)
-            if m.sum() < 3:
-                continue
-            sub = np.flatnonzero(m)
             a = np.abs(d)
-            i = sub[int(np.argmax(a[sub]))]
-            # 落在窗口边上且边外更高：说明不是窗口内的峰
-            if i in (sub[0], sub[-1]):
-                nb = i - 1 if i == sub[0] else i + 1
-                if 0 <= nb < len(a) and a[nb] >= a[i]:
-                    continue
-            if a[i] < pk.min_rel_height * w.ref_h:
+            i = _window_peak(g, a, w.lo, w.hi)
+            if i is None or a[i] <= 0 or a[i] < max(pk.min_rel_height * w.ref_h, w.min_h):
                 continue
             pos[ci, wi], hgt[ci, wi] = _refine(g, a, i)
     return PeakTrack(list(cycles), list(windows), pos, hgt)

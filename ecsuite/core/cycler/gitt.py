@@ -27,6 +27,7 @@ KIND_LABELS = {"charge": "充电", "discharge": "放电"}
 @dataclass
 class GittSettings:
     max_pulse_h: float = 4.0            # 超过这个时长的充放电工步不算脉冲
+    min_run: int = 3                    # 至少这么多个同方向的脉冲连在一起才算滴定
     dEt_method: str = "endpoints"       # 'endpoints'：脉冲首末点；'sqrt'：E–√t 线性拟合
     fit_lo: float = 0.1                 # √t 拟合窗口（脉冲时间的比例）
     fit_hi: float = 0.9
@@ -45,12 +46,12 @@ class GittSettings:
         """返回 (L, 说明)；参数不够时 L 为 None，说明里写缺什么。"""
         if self.length_mode == "direct":
             if self.length_cm and self.length_cm > 0:
-                return float(self.length_cm), f"L = {self.length_cm:g} cm（直接输入）"
+                return float(self.length_cm), f"L = {_um(self.length_cm)}（直接输入）"
             return None, "请填写扩散长度 L"
         if self.length_mode == "particle":
             if self.radius_um and self.radius_um > 0:
                 L = self.radius_um * 1e-4 / 3
-                return L, f"L = r/3 = {self.radius_um:g} µm / 3"
+                return L, f"L = {_um(L)}（r/3，r = {self.radius_um:g} µm）"
             return None, "请填写颗粒半径 r"
         m, S = self.mass_g, self.area_cm2
         if not (m and m > 0):
@@ -58,11 +59,17 @@ class GittSettings:
         if not (S and S > 0):
             return None, "请填写电极面积 S"
         if self.density_g_cm3 and self.density_g_cm3 > 0:
-            return m / (self.density_g_cm3 * S), f"L = m/(ρS)，ρ = {self.density_g_cm3:g} g/cm³"
+            L = m / (self.density_g_cm3 * S)
+            return L, f"L = {_um(L)}（m/(ρS)，ρ = {self.density_g_cm3:g} g/cm³）"
         if self.molar_mass_g_mol and self.molar_volume_cm3_mol and self.molar_mass_g_mol > 0 and self.molar_volume_cm3_mol > 0:
-            return (m * self.molar_volume_cm3_mol / (self.molar_mass_g_mol * S),
-                    f"L = m·V_M/(M·S)，M = {self.molar_mass_g_mol:g} g/mol，V_M = {self.molar_volume_cm3_mol:g} cm³/mol")
+            L = m * self.molar_volume_cm3_mol / (self.molar_mass_g_mol * S)
+            return L, (f"L = {_um(L)}（m·V_M/(M·S)，M = {self.molar_mass_g_mol:g} g/mol，"
+                       f"V_M = {self.molar_volume_cm3_mol:g} cm³/mol）")
         return None, "请填写密度 ρ，或摩尔质量 M 和摩尔体积 V_M"
+
+
+def _um(length_cm: float) -> str:
+    return f"{length_cm * 1e4:.4g} µm"
 
 
 @dataclass
@@ -75,31 +82,59 @@ class Pulse:
 
 
 def find_pulses(cell: CellData, st: GittSettings) -> list[Pulse]:
-    """脉冲：时长 ≤ max_pulse_h 的充放电工步，后面紧跟一个时长不短于它的静置工步。"""
-    out = []
+    """脉冲：时长 ≤ max_pulse_h 的充放电工步，后面紧跟一个时长不短于它的静置工步。
+
+    “紧跟”“前一个”都只看有数据点的工步：没有数据点的工步（循环、跳转之类的控制工步）不占时间，跳过。
+
+    滴定是同一个方向的脉冲一个接一个（中间只隔静置）。普通循环里“短的充放电 + 更长的静置”
+    （高倍率循环常见）是充、放交替的，不算：同方向连着不到 min_run 个的不要。"""
     steps = cell.steps
-    for k, s in enumerate(steps[:-1]):
-        if s.kind not in st.kinds or s.first_row < 0:
+    data = [k for k, s in enumerate(steps) if s.first_row >= 0]
+    runs: list[list[Pulse]] = []            # 连在一起的同方向脉冲
+    last_kind, last_was_pulse = None, False
+    for j, k in enumerate(data):
+        s = steps[k]
+        if s.kind not in ("charge", "discharge"):
             continue
-        nxt = steps[k + 1]
-        if nxt.kind != "rest" or nxt.first_row < 0:
+        pulse = None
+        if j + 1 < len(data) and steps[data[j + 1]].kind == "rest":
+            tau = _duration(cell, s)
+            if 0 < tau <= st.max_pulse_h * 3600 and _duration(cell, steps[data[j + 1]]) >= tau:
+                k_prev = data[j - 1] if j > 0 else None
+                pulse = Pulse(s.cycle + 1, s.kind, k, data[j + 1],
+                              k_prev if k_prev is not None and steps[k_prev].kind == "rest" else None)
+        if pulse is not None:
+            if last_was_pulse and last_kind == s.kind:
+                runs[-1].append(pulse)
+            else:
+                runs.append([pulse])
+        last_kind, last_was_pulse = s.kind, pulse is not None
+    out = []
+    for run in runs:
+        if len(run) < st.min_run:
             continue
-        tau = _duration(cell, s)
-        rest = _duration(cell, nxt)
-        if not (0 < tau <= st.max_pulse_h * 3600) or rest < tau:
-            continue
-        if st.cycles and (s.cycle + 1) not in st.cycles:
-            continue
-        prev = steps[k - 1] if k > 0 else None
-        out.append(Pulse(s.cycle + 1, s.kind, k, k + 1,
-                         k - 1 if prev is not None and prev.kind == "rest" and prev.first_row >= 0 else None))
+        out += [p for p in run if p.kind in st.kinds and (not st.cycles or p.cycle in st.cycles)]
     return out
 
 
+def _step_time(cell: CellData, s) -> np.ndarray:
+    """工步内各点的工步时间（s，从工步开始算）。
+
+    用仪器记录的工步时间，不用测试时间：新威文件的测试时间取自电脑时钟，暂停、对时都会算进去，
+    落在脉冲里会让 τ 和 √t 拟合出错。工步时间不可用（有空值或倒退）时才退回到测试时间之差。"""
+    sl = slice(s.first_row, s.last_row + 1)
+    t = cell.step_time_s[sl].astype(float)
+    if np.isfinite(t).all() and (len(t) < 2 or bool((np.diff(t) >= 0).all())):
+        return t
+    t0 = float(t[0]) if np.isfinite(t[0]) else 0.0
+    return cell.time_s[sl].astype(float) - float(cell.time_s[s.first_row]) + t0
+
+
 def _duration(cell: CellData, s) -> float:
+    """工步时长（s）：工步最后一个点的工步时间。"""
     if s.first_row < 0:
         return 0.0
-    return float(cell.time_s[s.last_row] - cell.time_s[s.first_row]) + float(cell.step_time_s[s.first_row])
+    return float(_step_time(cell, s)[-1])
 
 
 COLUMNS = ["序号", "圈数", "方向", "开始时间 (h)", "τ (s)", "电流 (mA)", "E0 (V)", "Es (V)", "脉冲末电压 (V)",
@@ -120,8 +155,8 @@ def gitt_table(cell: CellData, st: GittSettings) -> tuple[pd.DataFrame, str]:
         r = cell.steps[p.rest_step]
         sl = slice(s.first_row, s.last_row + 1)
         v = cell.voltage_V[sl].astype(float)
-        t = cell.time_s[sl].astype(float) - cell.time_s[s.first_row] + float(cell.step_time_s[s.first_row])
-        tau = _duration(cell, s)
+        t = _step_time(cell, s)
+        tau = float(t[-1])
         cur = float(np.median(cell.current_mA[sl]))
         e0 = float(cell.voltage_V[cell.steps[p.prev_rest_step].last_row]) if p.prev_rest_step is not None else np.nan
         es = float(cell.voltage_V[r.last_row])
@@ -173,7 +208,8 @@ def gitt_table(cell: CellData, st: GittSettings) -> tuple[pd.DataFrame, str]:
                      np.log10(D) if np.isfinite(D) and D > 0 else np.nan, l2d, "；".join(notes)])
     df = pd.DataFrame(rows, columns=COLUMNS)
     if not pulses:
-        note = "没有找到 GITT 脉冲（充放电工步后面紧跟不短于它的静置，且脉冲不超过 %g 小时）。" % st.max_pulse_h
+        note = ("没有找到 GITT 脉冲（充放电工步后面紧跟不短于它的静置，脉冲不超过 %g 小时，"
+                "并且同方向至少连着 %d 个）。" % (st.max_pulse_h, st.min_run))
     elif L is None:
         note = f"找到 {len(pulses)} 个脉冲；{L_note}，才能计算扩散系数。"
     else:

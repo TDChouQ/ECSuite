@@ -7,11 +7,12 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
-from .analysis import CellSettings, cycle_summary, overview
+from .analysis import CellSettings, cycle_summary, lead_direction, overview
 from .curves import (Curve, DqdvCurve, DqdvSettings, Heatmap, PeakSettings, PeakTrack, PeakWindow,
-                     cycle_curves, cycle_dqdv, detect_peak_windows, dqdv_heatmap, parse_cycles, track_peaks)
+                     cycle_curves, cycle_dqdv, detect_peak_windows, dqdv_heatmap, fill_window_refs, parse_cycles,
+                     resolve_ref_cycle, track_peaks)
 from .gitt import GittSettings, find_pulses, gitt_table
-from .model import CellData
+from .model import CellData, with_lead
 from .rate import RateResult, rate_segments
 
 MIN_GITT_PULSES = 3
@@ -70,6 +71,8 @@ def gitt_settings_for(opts: AnalysisOptions, cs: CellSettings) -> GittSettings:
 
 
 def analyze(cell: CellData, cs: CellSettings, opts: AnalysisOptions) -> CellResult:
+    # 手动指定的库仑效率方向和文件第一个工步不一致时按指定方向分圈；之后的曲线、dQ/dV、GITT 都用同一套圈号
+    cell = with_lead(cell, lead_direction(cell, cs))
     summary = cycle_summary(cell, cs)
     ov = overview(cell, cs, summary)
     rate = rate_segments(summary)
@@ -88,7 +91,8 @@ def analyze(cell: CellData, cs: CellSettings, opts: AnalysisOptions) -> CellResu
         tc = full
     complete = summary["complete"].to_numpy()
     if cs.peak_windows:
-        ref, wins = opts.peaks.ref_cycle, list(cs.peak_windows)
+        ref = resolve_ref_cycle(opts.peaks, n, complete)
+        wins = fill_window_refs(cell, list(cs.peak_windows), ref, opts.dqdv, opts.peaks, mass)
     else:
         ref, wins = detect_peak_windows(cell, opts.dqdv, opts.peaks, mass, n, complete)
     peaks = track_peaks(cell, tc, wins, opts.dqdv, opts.peaks, mass)

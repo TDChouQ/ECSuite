@@ -26,8 +26,8 @@ from ...core.cycler import SUPPORTED_EXTS, load_cell
 from ...core.cycler import plots
 from ...core.cycler.analysis import CE_MODE_LABELS, COLUMNS, CellSettings
 from ...core.cycler.curves import PeakWindow, quick_cycles
-from ...core.cycler.export import export_cycler, summary_table
-from ...core.cycler.project import AnalysisOptions, analyze
+from ...core.cycler.export import export_cycler, rate_table, summary_table
+from ...core.cycler.project import AnalysisOptions, analyze, gitt_settings_for
 from .. import theme
 from ..widgets import Banner, Card, LogView, Msg, Page, button, log_card, muted, reveal_in_explorer
 from ..workers import FuncWorker
@@ -125,7 +125,9 @@ class CyclerPage(Page):
         self.current = -1
         self.worker: Optional[FuncWorker] = None
         self._mode = ""
-        self._pending = None                   # 计算进行中又有改动：结束后再算一次
+        self._pending = None                   # 待重算：None | "all" | 文件 key 的集合
+        self._export_after: Optional[str] = None   # 等重算完成后要导出到的路径
+        self._export_skipped: list = []            # 最近一次导出里勾选了但没有结果的文件名
         self._gen = 0
         self._syncing = False
         self.last_zip: Optional[str] = None
@@ -234,6 +236,8 @@ class CyclerPage(Page):
         self.cb_ce.setMinimumContentsLength(8)
         self.ed_nominal = QtWidgets.QLineEdit()
         self.ed_nominal.setPlaceholderText("用于把电流换算成 C 倍率")
+        self.ed_nominal.setToolTip("只在文件里没有设定倍率时用到：按 电流 / (质量 × 标称比容量) 换算成 C。\n"
+                                   "文件里有设定倍率时按设定倍率标注，这个值不起作用。")
         self.sp_ref = QtWidgets.QSpinBox()
         self.sp_ref.setRange(1, 100000)
         form.addRow("名称", self.ed_name)
@@ -298,6 +302,9 @@ class CyclerPage(Page):
         r.addStretch(1)
         self.lb_cyc = muted("", wrap=False)
         r.addWidget(self.lb_cyc)
+        self.lb_cyc_notes = muted("")              # 末圈没跑完、开头不成圈的工步等说明
+        self.lb_cyc_notes.setVisible(False)
+        lay.addWidget(self.lb_cyc_notes)
         self.cv_cycling = PlotCanvas()
         lay.addWidget(self.cv_cycling, 1)
 
@@ -355,7 +362,7 @@ class CyclerPage(Page):
         r.addWidget(QtWidgets.QLabel("平滑窗口 (点)"))
         self.sp_win = QtWidgets.QSpinBox()
         self.sp_win.setRange(1, 51); self.sp_win.setSingleStep(2)
-        self.sp_win.setToolTip("Savitzky–Golay 平滑；1 = 不平滑")
+        self.sp_win.setToolTip("Savitzky–Golay 平滑，窗口取奇数（填偶数会自动 +1）；1 或 3 = 不平滑")
         r.addWidget(self.sp_win)
         self.chk_neg = QtWidgets.QCheckBox("放电取负")
         r.addWidget(self.chk_neg)
@@ -452,6 +459,10 @@ class CyclerPage(Page):
             g.setColumnStretch(col, 1)
         g.addWidget(self.cb_gx, 3, 1)
         lay.addLayout(g)
+        self.lb_gitt_L = QtWidgets.QLabel("")          # 当前文件实际用的扩散长度：L² 直接进 D，要一眼能看到
+        self.lb_gitt_L.setWordWrap(True)
+        self.lb_gitt_L.setTextFormat(Qt.RichText)
+        lay.addWidget(self.lb_gitt_L)
         self.lb_gitt = muted("质量和电极面积用左边“当前文件设置”里的值。D = 4/(πτ)·L²·(ΔEs/ΔEt)²")
         lay.addWidget(self.lb_gitt)
         for w in (self.ed_rho, self.ed_M, self.ed_VM, self.ed_r, self.ed_L):
@@ -548,7 +559,11 @@ class CyclerPage(Page):
     def _ui_to_opts(self):
         o, g = self.opts, self.opts.gitt
         o.dqdv.dv_mV = self.sp_dv.value()
-        o.dqdv.smooth_window = self.sp_win.value()
+        win = self.sp_win.value()
+        if win % 2 == 0:                               # Savitzky–Golay 窗口要奇数：偶数按 +1 用，框里也改过来
+            win += 1
+            self._set_quietly(self.sp_win, win)
+        o.dqdv.smooth_window = win
         o.dqdv.negate_discharge = self.chk_neg.isChecked()
         o.heat_cycles_text = self.ed_heat.text().strip()
         o.peaks.ref_cycle = self.sp_peak_ref.value()
@@ -562,7 +577,17 @@ class CyclerPage(Page):
         g.dEt_method = self.cb_dEt.currentData()
         g.fit_lo = self.sp_flo.value()
         g.fit_hi = max(self.sp_fhi.value(), g.fit_lo + 0.05)
+        if abs(g.fit_hi - self.sp_fhi.value()) > 1e-9:  # 上限不能小于下限 + 0.05：框里显示实际用的值
+            self._set_quietly(self.sp_fhi, g.fit_hi)
         g.max_pulse_h = self.sp_pulse.value()
+
+    def _set_quietly(self, spin, value):
+        was = self._syncing
+        self._syncing = True
+        try:
+            spin.setValue(value)
+        finally:
+            self._syncing = was
 
     def _on_opts_edit(self, *_):
         if self._syncing:
@@ -709,7 +734,8 @@ class CyclerPage(Page):
             t.setItem(i, 1, name)
             t.setItem(i, 2, QtWidgets.QTableWidgetItem(c.info.get("仪器", c.source)))
             t.setItem(i, 3, QtWidgets.QTableWidgetItem(_fmt(s.mass_g * 1000, 5) if s.mass_g else "—"))
-            t.setItem(i, 4, QtWidgets.QTableWidgetItem(str(c.n_cycles)))
+            n_cyc = e["result"].cell.n_cycles if e["result"] is not None else c.n_cycles
+            t.setItem(i, 4, QtWidgets.QTableWidgetItem(str(n_cyc)))
         self._syncing = False
         self._sync_enabled()
 
@@ -754,7 +780,10 @@ class CyclerPage(Page):
     def _reset_mass(self):
         e = self._entry()
         if e and e["cell"].mass_g:
+            e["settings"].mass_g = e["cell"].mass_g          # 用文件里的原值，不经过文本框的 6 位有效数字
+            self._syncing = True
             self.ed_mass.setText(_fmt(e["cell"].mass_g * 1000, 6))
+            self._syncing = False
             self._on_cell_edit()
 
     def _on_cell_edit(self, *_):
@@ -765,12 +794,17 @@ class CyclerPage(Page):
             return
         s = e["settings"]
         s.name = self.ed_name.text().strip() or e["cell"].name
-        m = _num(self.ed_mass.text())
-        s.mass_g = m / 1000 if m and m > 0 else None
-        a = _num(self.ed_area.text())
-        s.area_cm2 = a if a and a > 0 else None
-        n = _num(self.ed_nominal.text())
-        s.nominal_mAh_g = n if n and n > 0 else None
+        # 文本框显示的是 6 位有效数字。只有文本真的改过才写回，否则任何一个框失去焦点
+        # 都会把文件里的质量（如 1.21759996 mg）换成显示值，来源也从“文件”变成“手动”。
+        if self.ed_mass.text().strip() != (_fmt(s.mass_g * 1000, 6) if s.mass_g else ""):
+            m = _num(self.ed_mass.text())
+            s.mass_g = m / 1000 if m and m > 0 else None
+        if self.ed_area.text().strip() != (_fmt(s.area_cm2, 6) if s.area_cm2 else ""):
+            a = _num(self.ed_area.text())
+            s.area_cm2 = a if a and a > 0 else None
+        if self.ed_nominal.text().strip() != (_fmt(s.nominal_mAh_g, 6) if s.nominal_mAh_g else ""):
+            n = _num(self.ed_nominal.text())
+            s.nominal_mAh_g = n if n and n > 0 else None
         s.ce_mode = self.cb_ce.currentData()
         s.retention_ref = self.sp_ref.value()
         self._refresh_files()
@@ -804,21 +838,36 @@ class CyclerPage(Page):
         return out
 
     def schedule(self, which="all"):
+        """安排重算。which="current" 记下的是此刻选中的那个文件（按 key），
+        之后再切换文件也不会算错对象；"all" 重算全部。"""
         if not self.entries:
             return
-        if self._pending != "all":
-            self._pending = which
+        if which == "all":
+            self._pending = "all"
+        elif self._pending != "all":
+            e = self._entry()
+            if e is None:
+                return
+            self._pending = (self._pending or set()) | {e["key"]}
         self._timer.start()
 
     def _run_analysis(self):
         if self._pending is None or not self.entries:
+            self._pending = None
+            self._export_if_waiting()
             return
         if self.is_running():
             self._timer.start()
             return
         which = self._pending
         self._pending = None
-        idx = [self.current] if which == "current" and self.current >= 0 else list(range(len(self.entries)))
+        if which == "all":
+            idx = list(range(len(self.entries)))
+        else:
+            idx = [i for i, e in enumerate(self.entries) if e["key"] in which]
+        if not idx:
+            self._export_if_waiting()
+            return
         jobs = [(i, self.entries[i]["cell"], copy.deepcopy(self.entries[i]["settings"])) for i in idx]
         opts = copy.deepcopy(self.opts)
         self._gen += 1
@@ -840,8 +889,13 @@ class CyclerPage(Page):
         for i, cell, res in out:
             if i < len(self.entries) and self.entries[i]["cell"] is cell:
                 self.entries[i]["result"] = res
-                for n in res.cycle_notes:
+                for n in list(res.cycle_notes) + list(res.summary.attrs.get("notes", [])):
                     self.log.append(f"{res.name}：{n}")
+                it = self.tbl_files.item(i, 4)          # 手动指定库仑效率方向后圈数可能变
+                if it is not None:
+                    self._syncing = True
+                    it.setText(str(res.cell.n_cycles))
+                    self._syncing = False
         self.status.emit("充放电分析：计算完成")
         self.redraw()
 
@@ -850,6 +904,7 @@ class CyclerPage(Page):
 
     def stop_and_wait(self):
         self._timer.stop()
+        self._export_after = None
         if self.is_running():
             self.worker.stop()
             self.worker.wait()
@@ -872,6 +927,9 @@ class CyclerPage(Page):
         self.status.emit("充放电分析：出错")
         if self._mode == "export":
             self.notify.emit("导出未完成", msg, False)
+        elif self._mode == "analyze" and self._export_after is not None:
+            self._export_after = None            # 重算没成功：不拿旧结果去导出
+            self.notify.emit("导出未完成", f"计算出错，没有导出：{msg}", False)
 
     def _on_finished(self):
         self._mode = ""
@@ -880,6 +938,15 @@ class CyclerPage(Page):
         self._sync_enabled()
         if self._pending is not None:
             self._timer.start()
+        else:
+            self._export_if_waiting()
+
+    def _export_if_waiting(self):
+        """等重算做完再导出（见 export_zip）。"""
+        if self._export_after is None or self._pending is not None:
+            return
+        path, self._export_after = self._export_after, None
+        self._do_export(path)
 
     def _sync_enabled(self):
         busy = self.is_running()
@@ -912,8 +979,12 @@ class CyclerPage(Page):
                 ice = ov.get("首圈库仑效率 (%)")
                 self.lb_cyc.setText(f"{r.name}：{r.cell.n_cycles} 圈；首圈库仑效率 {_fmt(ice)} %；"
                                     f"最大可逆容量 {_fmt([v for k, v in ov.items() if k.startswith('最大可逆')][0])} {r.cap_unit}")
+                notes = "".join(r.summary.attrs.get("notes", []))
             else:
                 self.lb_cyc.setText("")
+                notes = ""
+            self.lb_cyc_notes.setText(notes)
+            self.lb_cyc_notes.setVisible(bool(notes))
         elif tab == "倍率":
             self._fill_rate_table(r)
             rs = [x for x in self._checked_results() if x.rate.is_rate_test] or ([r] if r else [])
@@ -943,6 +1014,7 @@ class CyclerPage(Page):
                 rs = [r] + [x for x in rs if x is not r]
             self.lb_gitt.setText((r.gitt_note if r is not None and r.gitt is not None else
                                   "当前文件没有 GITT 脉冲。") + "  质量和电极面积用左边“当前文件设置”里的值。")
+            self.lb_gitt_L.setText(self._gitt_length_text(r))
             self.cv_gitt.render(lambda f, st: plots.draw_gitt(f, rs, st, x_axis=self.cb_gx.currentData()))
             self._fill_df_table(self.tbl_gitt, r.gitt if r is not None else None)
         elif tab == "汇总表":
@@ -951,7 +1023,17 @@ class CyclerPage(Page):
                 self.lb_table.setText("")
             else:
                 self._fill_df_table(self.tbl_summary, summary_table(r))
-                self.lb_table.setText(f"{r.name}；{r.rate.note}")
+                self.lb_table.setText(f"{r.name}；{r.rate.note}" + "".join(r.summary.attrs.get("notes", [])))
+
+    def _gitt_length_text(self, r) -> str:
+        """GITT 页上方的一行：当前文件的扩散长度，以及“这些参数对所有文件通用”的提醒。"""
+        if r is None or r.gitt is None:
+            return ""
+        _, how = gitt_settings_for(self.opts, r.settings).diffusion_length_cm()
+        shared = "ρ、M、V_M、r、L 对所有文件通用，并记住上次填的值，换材料时请核对。"
+        if r.gitt.attrs.get("L_cm") is None:
+            return f"<b>还不能算扩散系数</b>：{how}。{shared}"
+        return f"<b>当前文件的扩散长度 {how}</b>。{shared}"
 
     def _fill_df_table(self, tbl, df):
         tbl.clear()
@@ -978,9 +1060,9 @@ class CyclerPage(Page):
                 self.lb_rate.setText("")
                 self._fill_df_table(self.tbl_rate, None)
                 return
-            self.lb_rate.setText(f"{r.name}：{r.rate.note}（容量单位 {r.cap_unit}）")
+            self.lb_rate.setText(f"{r.name}：{r.rate.note}")
             seg = r.rate.segments
-            self._fill_df_table(self.tbl_rate, seg)
+            self._fill_df_table(self.tbl_rate, rate_table(r))
             auto = r.summary.set_index("cycle")["rate_auto"]
             for i in range(len(seg)):
                 for j in range(self.tbl_rate.columnCount()):
@@ -1086,10 +1168,11 @@ class CyclerPage(Page):
 
     # ================================================================ 导出
     def export_zip(self, out_path=None):
-        if self.is_running():
-            return
-        rs = self._checked_results()
-        if not rs:
+        """导出勾选的文件。有改动还没重算完（防抖中、正在算）时，等算完再导出，
+        保证导出的结果和界面上的设置一致。"""
+        if self.is_running() and self._mode != "analyze":
+            return                                   # 正在读取或导出
+        if not any(e["checked"] for e in self.entries):
             return Msg.warn(self, "没有可导出的结果：请先添加文件，并勾选要导出的文件。")
         if out_path is None:
             d = str(self.settings.value("cycler/export_dir", self.settings.value("cycler/last_dir", "")))
@@ -1097,6 +1180,28 @@ class CyclerPage(Page):
             out_path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "导出", os.path.join(d, name), "ZIP (*.zip)")
             if not out_path:
                 return
+        if self.is_running() and self._mode != "analyze":
+            return
+        if self._pending is not None or self.is_running():
+            self._export_after = str(out_path)
+            self.status.emit("充放电分析：等待计算完成后导出…")
+            if not self.is_running():
+                self._timer.stop()                   # 不再等防抖，马上重算
+                self._run_analysis()
+            return
+        self._do_export(out_path)
+
+    def _do_export(self, out_path):
+        rs = self._checked_results()
+        # 勾选了但没有结果的文件（计算出错或被中止）：不能悄悄跳过
+        self._export_skipped = [e["settings"].name or e["cell"].name
+                                for e in self.entries if e["checked"] and e["result"] is None]
+        if not rs:
+            if self._export_skipped:
+                return Msg.warn(self, "勾选的文件都还没有计算结果，没有导出：" + "、".join(self._export_skipped))
+            return Msg.warn(self, "没有可导出的结果：请先添加文件，并勾选要导出的文件。")
+        if self._export_skipped:
+            self.log.append("导出：以下勾选的文件没有计算结果，未包含在内：" + "、".join(self._export_skipped))
         self.settings.setValue("cycler/export_dir", str(Path(out_path).parent))
         self._save_settings()
         opts = copy.deepcopy(self.opts)
@@ -1110,10 +1215,16 @@ class CyclerPage(Page):
     def _on_exported(self, path):
         self.last_zip = path
         self.bt_open.setEnabled(True)
-        self.banner.show_message(f"<b>已导出</b>：{path}", "success",
-                                 actions=[("打开所在文件夹", lambda: reveal_in_explorer(path))])
+        skipped = self._export_skipped
+        if skipped:
+            self.banner.show_message(f"<b>已导出</b>：{path}<br>有 {len(skipped)} 个勾选的文件没有计算结果，"
+                                     f"未包含在内：{'、'.join(skipped)}", "warn",
+                                     actions=[("打开所在文件夹", lambda: reveal_in_explorer(path))])
+        else:
+            self.banner.show_message(f"<b>已导出</b>：{path}", "success",
+                                     actions=[("打开所在文件夹", lambda: reveal_in_explorer(path))])
         self.status.emit("充放电分析：导出完成")
-        self.notify.emit("导出完成", path, True)
+        self.notify.emit("导出完成", path if not skipped else f"{path}（{len(skipped)} 个文件没有结果，未包含）", True)
 
     def set_instrument(self, name: str):
         """蓝电 / 新威：只影响“添加文件”对话框默认的文件类型，两种文件都能读。"""
