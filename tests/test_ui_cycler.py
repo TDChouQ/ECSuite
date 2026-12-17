@@ -392,3 +392,70 @@ def test_settings_fields_and_gitt_length_display(win, qapp, tmp_path):
     p.tbl_files.selectRow(0)                                   # 没有 GITT 的文件：这一行为空
     wait(qapp, lambda: p.current == 0 and idle(p)())
     assert p.lb_gitt_L.text() == ""
+
+
+def test_battery_sidebar_lists_cycler_views(win, qapp):
+    """电池组的侧边栏：方法生成器 + 充放电分析的每个视图各一项；充放电页不再显示标签栏。"""
+    from ecsuite.ui.pages.cycler_page import TABS, VIEW_KEYS
+
+    win.set_domain("battery")
+    p = win.cycler_page
+    assert not p.tabs.tabBar().isVisible()
+    keys = ["bmethod"] + [f"cycler/{k}" for k in VIEW_KEYS]
+    assert all(k in win.nav for k in keys) and "cycler" not in win.nav
+    assert [win.nav[f"cycler/{k}"].text() for k in VIEW_KEYS] == list(TABS)
+    win.nav["cycler/gitt"].click()
+    assert win.current == "cycler" and p.view() == "gitt" and p.tabs.currentIndex() == TABS.index("GITT")
+    assert p.lb_title.text() == "充放电分析 · GITT" and win.settings.value("ui/cycler_view") == "gitt"
+    p.tabs.setCurrentIndex(1)                          # 程序里切视图时侧边栏跟着变
+    assert win.nav["cycler/rate"].isChecked()
+    win.nav["bmethod"].click()
+    assert win.current == "bmethod" and win.stack.currentWidget() is win.bmethod_page
+    win.show_page("cycler")                            # 回到充放电页时停在上次的视图
+    assert p.view() == "rate" and win.nav["cycler/rate"].isChecked()
+    win.show_page("cycler/dqdv")
+    assert p.view() == "dqdv" and win.settings.value("ui/page_battery") == "cycler"
+
+
+def test_battery_method_page_generates_both_instruments(win, qapp, tmp_path):
+    """电池的方法生成器：新威要质量和比容量，生成 .xml；蓝电生成 .json，不支持 GITT。"""
+    import json
+    import xml.etree.ElementTree as ET
+
+    from ecsuite.ui.widgets import Msg
+
+    Msg.silent = True
+    win.set_instrument("neware")
+    page = win.bmethod_page
+    win.show_page("bmethod")
+    assert page.instrument == "neware" and "新威" in page.lb_output.text()
+    page.set_program("rate")
+    page.ed_mass.setText("")
+    page.ed_cap.setText("")
+    assert not page.check_and_preview() and not page.bt_save.isEnabled()      # 缺质量
+    page.ed_mass.setText("1.2")
+    page.ed_cap.setText("372")
+    page.ed_name.setText("G-01")
+    page.ed_rates.setText("0.1，0.5, 1C")
+    page.sp_per_rate.setValue(3)
+    assert page.check_and_preview() and page.bt_save.isEnabled()
+    assert page.tbl.rowCount() == 1 + 4 * 5 + 1                               # 静置 + 4 段 × 5 步 + 结束
+    assert page.tbl.item(1, 2).text() == "0.1C（0.045 mA）" and "共做 3 遍" in page.tbl.item(5, 4).text()
+    assert page.default_name() == "G-01_倍率.xml"
+    out = page.save_to_file(tmp_path / page.default_name())
+    root = ET.fromstring(out.read_bytes().decode("gb2312").split("?>", 1)[1])
+    assert root.find("config/Head_Info/PN").get("Value") == "G-01"
+    assert root.find("config/Step_Info").get("Num") == "22"
+    page.sp_cyc_n.setValue(50)                                                # 改参数后要重新预览
+    assert page._program is None and not page.bt_save.isEnabled()
+
+    page.set_program("gitt")
+    assert page.check_and_preview() and "跳到第" in page.tbl.item(6, 4).text()
+    win.set_instrument("land")                                                # 蓝电：GITT 不可选
+    assert page.instrument == "land" and not page.rb_prog["gitt"].isEnabled() and page.program() == "cycle"
+    page.ed_mass.setText("")
+    assert page.check_and_preview()                                           # 蓝电不需要质量
+    out = page.save_to_file(tmp_path / page.default_name())
+    assert out.suffix == ".json"
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert d["GeneralAttribute"]["SpiName"] == "G-01" and [s["StepMode"] for s in d["RealStep"]][:3] == [112, 117, 112]

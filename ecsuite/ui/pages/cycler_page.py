@@ -33,6 +33,9 @@ from ..widgets import Banner, Card, LogView, Msg, Page, button, log_card, muted,
 from ..workers import FuncWorker
 
 TABS = ("循环性能", "倍率", "充放电曲线", "dQ/dV", "峰位 / 热图", "GITT", "汇总表", "日志")
+# 各视图在侧边栏里的键（和 TABS 一一对应）。标签栏不显示，由主窗口侧边栏切换
+VIEW_KEYS = ("cycling", "rate", "curves", "dqdv", "peaks", "gitt", "table", "log")
+VIEW_ICONS = ("cycling", "rate", "cycler", "dqdv", "peaks", "gitt", "table", "log")
 LENGTH_MODES = [("电极：L = m/(ρS)", "electrode"), ("颗粒：L = r/3", "particle"), ("直接输入 L", "direct")]
 
 
@@ -116,6 +119,8 @@ class PlotCanvas(QtWidgets.QWidget):
 
 
 class CyclerPage(Page):
+    view_changed = QtCore.pyqtSignal(str)       # 当前视图（VIEW_KEYS 之一）变了
+
     def __init__(self, settings: QtCore.QSettings, instrument: str = "land"):
         super().__init__("充放电分析",
                          "读取蓝电 .cex、新威 .ndax / .nda 原始数据：循环性能、库仑效率、倍率、充放电曲线、"
@@ -158,6 +163,7 @@ class CyclerPage(Page):
         # ---------------- 右栏
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()                   # 视图在主窗口侧边栏里切换
         split.addWidget(self.tabs)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
@@ -171,6 +177,8 @@ class CyclerPage(Page):
         self.log = LogView()
         self.tabs.addTab(log_card(self.log), "日志")
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
+        self.tabs.currentChanged.connect(self._on_view_changed)
+        self._on_view_changed(self.tabs.currentIndex())
 
         self._timer = QtCore.QTimer(self)
         self._timer.setSingleShot(True)
@@ -178,6 +186,19 @@ class CyclerPage(Page):
         self._timer.timeout.connect(self._run_analysis)
         self._load_settings()
         self._sync_enabled()
+
+    # ================================================================ 视图
+    def view(self) -> str:
+        return VIEW_KEYS[max(self.tabs.currentIndex(), 0)]
+
+    def show_view(self, key: str):
+        self.tabs.setCurrentIndex(VIEW_KEYS.index(key))
+
+    def _on_view_changed(self, i):
+        if i < 0:
+            return
+        self.lb_title.setText(f"充放电分析 · {TABS[i]}")
+        self.view_changed.emit(VIEW_KEYS[i])
 
     # ================================================================ 左栏
     def _build_files_card(self, ll):

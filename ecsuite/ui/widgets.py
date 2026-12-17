@@ -364,6 +364,40 @@ def _icon_path(kind, r):
         path.moveTo(P(0.04, 0.92))
         path.cubicTo(P(0.20, 0.50), P(0.36, 0.46), P(0.56, 0.44))
         path.cubicTo(P(0.74, 0.42), P(0.86, 0.34), P(0.96, 0.08))
+    elif kind == "cycling":          # 容量随圈数缓慢衰减的散点
+        for k, fx in enumerate((0.10, 0.30, 0.50, 0.70, 0.90)):
+            path.addEllipse(P(fx, 0.26 + 0.04 * k + (0.06 if k == 4 else 0)), 0.06 * w, 0.06 * w)
+        path.moveTo(P(0.04, 0.92)); path.lineTo(P(0.96, 0.92))
+    elif kind == "rate":             # 倍率台阶：容量一段段下降，最后回升
+        path.moveTo(P(0.04, 0.22)); path.lineTo(P(0.26, 0.22)); path.lineTo(P(0.26, 0.40))
+        path.lineTo(P(0.48, 0.40)); path.lineTo(P(0.48, 0.60)); path.lineTo(P(0.70, 0.60))
+        path.lineTo(P(0.70, 0.80)); path.lineTo(P(0.82, 0.80)); path.lineTo(P(0.82, 0.26))
+        path.lineTo(P(0.96, 0.26))
+    elif kind == "dqdv":             # dQ/dV：上下两个对应的峰
+        path.moveTo(P(0.02, 0.40))
+        path.cubicTo(P(0.30, 0.40), P(0.36, 0.06), P(0.44, 0.06))
+        path.cubicTo(P(0.52, 0.06), P(0.56, 0.40), P(0.98, 0.40))
+        path.moveTo(P(0.02, 0.62))
+        path.cubicTo(P(0.38, 0.62), P(0.44, 0.94), P(0.52, 0.94))
+        path.cubicTo(P(0.60, 0.94), P(0.66, 0.62), P(0.98, 0.62))
+    elif kind == "peaks":            # 热图：网格
+        path.addRoundedRect(QtCore.QRectF(x + 0.08 * w, y + 0.08 * h, 0.84 * w, 0.84 * h), 0.08 * w, 0.08 * h)
+        for f in (0.36, 0.64):
+            path.moveTo(P(f, 0.08)); path.lineTo(P(f, 0.92))
+            path.moveTo(P(0.08, f)); path.lineTo(P(0.92, f))
+    elif kind == "gitt":             # GITT：脉冲 + 弛豫
+        path.moveTo(P(0.02, 0.24))
+        for x0 in (0.02, 0.34, 0.66):
+            path.lineTo(P(x0 + 0.06, 0.24)); path.lineTo(P(x0 + 0.08, 0.70)); path.lineTo(P(x0 + 0.14, 0.76))
+            path.cubicTo(P(x0 + 0.18, 0.40), P(x0 + 0.24, 0.34), P(x0 + 0.32, 0.34))
+    elif kind == "table":            # 表格
+        path.addRoundedRect(QtCore.QRectF(x + 0.06 * w, y + 0.14 * h, 0.88 * w, 0.72 * h), 0.08 * w, 0.08 * h)
+        path.moveTo(P(0.06, 0.38)); path.lineTo(P(0.94, 0.38))
+        path.moveTo(P(0.06, 0.62)); path.lineTo(P(0.94, 0.62))
+        path.moveTo(P(0.40, 0.14)); path.lineTo(P(0.40, 0.86))
+    elif kind == "log":              # 日志：几行文字
+        for fy, fx in ((0.22, 0.90), (0.42, 0.72), (0.62, 0.90), (0.82, 0.56)):
+            path.moveTo(P(0.10, fy)); path.lineTo(P(fx, fy))
     elif kind == "sun":
         path.addEllipse(P(0.5, 0.5), 0.2 * w, 0.2 * w)
         import math

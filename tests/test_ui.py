@@ -43,7 +43,7 @@ def test_pages_and_theme(win, qapp):
     from ecsuite.ui import theme
     for key in win.PAGES:
         win.show_page(key)
-        assert win.stack.currentWidget() is win.pages[key] and win.nav[key].isChecked()
+        assert win.stack.currentWidget() is win.pages[key] and win.nav_button(key).isChecked()
     win.toggle_theme()
     assert theme.current()["name"] == "dark" and win.settings.value("ui/theme") == "dark"
     win.toggle_theme()

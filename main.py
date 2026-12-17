@@ -35,6 +35,7 @@ def selftest(report_path):
             CVParams, CellType, InsituParams,
             build_cv_steps, build_insitu_steps, chi_macro, donghua_xml,
         )
+        import json
         import xml.etree.ElementTree as ET
 
         f = np.logspace(5, -1, 25)
@@ -69,14 +70,20 @@ def selftest(report_path):
             dh_cv = donghua_xml.render_cv_xml(build_cv_steps(p_cv), p_cv)
             ET.fromstring(dh_is)
             ET.fromstring(dh_cv)
+            # 电池测试程序：新威 .xml（GB2312）和蓝电 .json
+            from ecsuite.core.methods.battery import BatteryParams, generate as gen_battery
+            nw = gen_battery(BatteryParams(program="gitt", mass_mg=1.2, spec_cap=372), "neware").data
+            ld = gen_battery(BatteryParams(program="rate"), "land").data
+            ET.fromstring(nw.decode("gb2312").split("?>", 1)[1])
+            json.loads(ld.decode("utf-8"))
             methods_ok = (
                 chi_is.endswith("end\r\n") and chi_cv.endswith("end\r\n")
-                and len(dh_is) > 1000 and len(dh_cv) > 1000
+                and len(dh_is) > 1000 and len(dh_cv) > 1000 and len(nw) > 1000 and len(ld) > 1000
             )
             lines.append(
                 f"methods={'ok' if methods_ok else 'failed'} "
                 f"(chi_insitu={len(chi_is)}B, chi_cv={len(chi_cv)}B, "
-                f"dh_insitu={len(dh_is)}B, dh_cv={len(dh_cv)}B)"
+                f"dh_insitu={len(dh_is)}B, dh_cv={len(dh_cv)}B, neware={len(nw)}B, land={len(ld)}B)"
             )
 
             fit_ok = _selftest_fit(tmp, lines)

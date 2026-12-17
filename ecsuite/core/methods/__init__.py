@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-电化学实验方法自动生成（辰华 CHI 宏脚本 / 东华 XML 方法文件）。
+实验方法自动生成：电化学工作站（辰华 CHI 宏脚本 / 东华 XML 方法文件）和电池测试仪（新威 .xml / 蓝电 .json）。
 """
 from .protocol import (
     CHI_DEFAULT_CP_TIME_LIMIT,
@@ -21,7 +21,7 @@ from .protocol import (
     validate_cv,
     validate_insitu,
 )
-from . import chi_macro, donghua_xml
+from . import battery, chi_macro, donghua_xml, land_json, neware_xml
 
 __all__ = [
     "CHI_DEFAULT_CP_TIME_LIMIT",
@@ -41,6 +41,9 @@ __all__ = [
     "make_points",
     "validate_cv",
     "validate_insitu",
+    "battery",
     "chi_macro",
     "donghua_xml",
+    "land_json",
+    "neware_xml",
 ]

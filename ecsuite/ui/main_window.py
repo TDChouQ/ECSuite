@@ -11,8 +11,9 @@ from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain
                          normalize_battery, normalize_domain, normalize_instrument)
 from .widgets import NavButton, LinkHint, Msg
 from .workers import DrtLoader
+from .pages.battery_method_page import BatteryMethodPage
 from .pages.cv_page import CVPage
-from .pages.cycler_page import CyclerPage
+from .pages.cycler_page import TABS as CYCLER_TABS, VIEW_ICONS as CYCLER_ICONS, VIEW_KEYS as CYCLER_VIEWS, CyclerPage
 from .pages.diffusion_page import DiffusionPage
 from .pages.eis_page import EISPage
 from .pages.drt_page import DRTPage
@@ -37,11 +38,12 @@ def app_icon():
 
 
 class MainWindow(QtWidgets.QWidget):
-    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit", "cycler")
+    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit", "bmethod", "cycler")
     instrument_changed = QtCore.pyqtSignal(str)
 
-    # 两组页面：电化学工作站 / 电池测试仪
-    DOMAIN_PAGES = {"ec": ("method", "cv", "diffusion", "eis", "drt", "fit"), "battery": ("cycler",)}
+    # 两组页面：电化学工作站 / 电池测试仪。充放电分析页的各个视图在侧边栏里各占一项，
+    # 键写成 "cycler/<视图>"（见 cycler_page.VIEW_KEYS）；show_page("cycler") 打开它当前的视图。
+    DOMAIN_PAGES = {"ec": ("method", "cv", "diffusion", "eis", "drt", "fit"), "battery": ("bmethod", "cycler")}
     DOMAIN_HOME = {"ec": "eis", "battery": "cycler"}
 
     def __init__(self, settings=None, instrument=None, domain=None, battery=None):
@@ -76,12 +78,17 @@ class MainWindow(QtWidgets.QWidget):
         self.drt_page = DRTPage(self.settings)
         self.fit_page = FitPage(self.settings)
         self.cycler_page = CyclerPage(self.settings, instrument=self._battery)
+        view = self.settings.value("ui/cycler_view", "")
+        if view in CYCLER_VIEWS:
+            self.cycler_page.show_view(view)
+        self.bmethod_page = BatteryMethodPage(self.settings, instrument=self._battery)
         self.cv_page = CVPage(self.settings, instrument=self._instrument)
         self.diff_page = DiffusionPage(self.settings)
         self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin,
                                 instrument=self._instrument)
         self.pages = dict(method=self.method_page, cv=self.cv_page, diffusion=self.diff_page,
-                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page, cycler=self.cycler_page)
+                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page, bmethod=self.bmethod_page,
+                          cycler=self.cycler_page)
 
         # ---------------- 侧边栏
         side = QtWidgets.QFrame()
@@ -172,8 +179,11 @@ class MainWindow(QtWidgets.QWidget):
         box_lay["ec"].addWidget(LinkHint())
         nav("ec", "drt", "DRT 分析", "drt")
         nav("ec", "fit", "EIS 拟合", "fit")
-        section("battery", "充放电", gap=False)
-        nav("battery", "cycler", "充放电分析", "cycler")
+        section("battery", "实验方法", gap=False)
+        nav("battery", "bmethod", "方法生成器", "method")
+        section("battery", "充放电分析")
+        for vkey, text, icon in zip(CYCLER_VIEWS, CYCLER_TABS, CYCLER_ICONS):
+            nav("battery", f"cycler/{vkey}", text, icon)
         sl.addStretch(1)
 
         self.bt_theme = NavButton("深色模式", "moon", checkable=False)
@@ -215,6 +225,7 @@ class MainWindow(QtWidgets.QWidget):
         self.drt_page.back_to_eis.connect(lambda: self.show_page("eis"))
         self.fit_page.back_to_eis.connect(lambda: self.show_page("eis"))
         self.drt_page.params_changed.connect(self.eis_page.refresh_params_summary)
+        self.cycler_page.view_changed.connect(self._on_cycler_view)
 
         # ---------------- 主题、窗口大小
         self.apply_theme(self.settings.value("ui/theme", "light"))
@@ -292,6 +303,7 @@ class MainWindow(QtWidgets.QWidget):
             if save:
                 self.settings.setValue("battery_instrument", bat)
             self.cycler_page.set_instrument(bat)
+            self.bmethod_page.set_instrument(bat)
             if self._domain != "battery":
                 self.set_domain("battery", save=save)
             self._sync_instrument_ui()
@@ -317,17 +329,32 @@ class MainWindow(QtWidgets.QWidget):
 
     # ---------- 导航
     def show_page(self, key):
+        """打开页面。key 是 PAGES 之一，或 "cycler/<视图>"（充放电分析的某个视图）。"""
+        key, _, view = key.partition("/")
         dom = next(d for d, keys in self.DOMAIN_PAGES.items() if key in keys)
         if dom != self._domain:                       # 打开另一组的页面时自动换组
             self._domain = dom
             self.settings.setValue("domain", dom)
             self._sync_instrument_ui()
+        if view:
+            self.cycler_page.show_view(view)
         self.stack.setCurrentWidget(self.pages[key])
-        self.nav[key].setChecked(True)
         self.current = key
+        self.nav_button(key).setChecked(True)
         self.settings.setValue(f"ui/page_{dom}", key)
         if key == "eis":
             self.eis_page.refresh_params_summary()
+
+    def nav_button(self, key):
+        """页面在侧边栏里的按钮；充放电分析页是它当前视图的那一项。"""
+        if key == "cycler":
+            key = f"cycler/{self.cycler_page.view()}"
+        return self.nav[key]
+
+    def _on_cycler_view(self, view):
+        self.settings.setValue("ui/cycler_view", view)
+        if getattr(self, "current", None) == "cycler":
+            self.nav[f"cycler/{view}"].setChecked(True)
 
     def _cv_to_diffusion(self, path, scan_rate=None):
         self.diff_page.set_extrema(path, scan_rate=scan_rate)
@@ -374,7 +401,7 @@ class MainWindow(QtWidgets.QWidget):
         menu.addSeparator()
         for key, text in (("cv", "CV 分段导出"), ("diffusion", "扩散系数计算"),
                           ("eis", "原位 EIS 分段"), ("drt", "DRT 分析"), ("fit", "EIS 拟合"),
-                          ("cycler", "充放电分析")):
+                          ("bmethod", "电池测试程序生成"), ("cycler", "充放电分析")):
             menu.addAction(text, lambda k=key: self.show_from_tray(k))
         menu.addSeparator()
         self.act_theme = menu.addAction("", self.toggle_theme)
