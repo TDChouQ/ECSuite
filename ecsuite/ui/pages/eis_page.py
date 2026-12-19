@@ -48,9 +48,11 @@ class PartsTable(QtWidgets.QTableWidget):
     """分几次测的数据清单：按测量先后排列，每份单独设“测了什么”和初始段数。"""
     changed = QtCore.pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, default_initial=lambda: 2):
         super().__init__(0, 4)
-        self.parts = []                 # [{path, direction, initial}]
+        # [{path, direction, initial}]；initial 为 None 表示用户没改过，按所在位置取默认值（见 initial_of）
+        self.parts = []
+        self.default_initial = default_initial
         self.mode, self.exts = "file", DONGHUA_EXTS
         self.setHorizontalHeaderLabels(["先后", "数据", "测了什么", "初始段数"])
         self.verticalHeader().setVisible(False)
@@ -72,7 +74,14 @@ class PartsTable(QtWidgets.QTableWidget):
             return os.path.isdir(p)
         return os.path.isfile(p) and p.lower().endswith(self.exts)
 
-    def add_paths(self, paths, first_initial=2):
+    def initial_of(self, r):
+        """第 r 行的初始段数。没手动改过时：第一份用页面上的初始段数，后面几份为 0（活化一般只在第一份里做）。"""
+        v = self.parts[r]["initial"]
+        if v is not None:
+            return v
+        return int(self.default_initial()) if r == 0 else 0
+
+    def add_paths(self, paths):
         """加入几份数据；已经在清单里的跳过。返回跳过的名字。"""
         skipped = []
         have = {os.path.normcase(os.path.abspath(x["path"])) for x in self.parts}
@@ -83,8 +92,7 @@ class PartsTable(QtWidgets.QTableWidget):
                 skipped.append(os.path.basename(p))
                 continue
             have.add(key)
-            # 活化一般只在第一份里做，后面几份默认没有初始段
-            self.parts.append(dict(path=p, direction="auto", initial=0 if self.parts else int(first_initial)))
+            self.parts.append(dict(path=p, direction="auto", initial=None))
         self._rebuild(len(self.parts) - 1)
         return skipped
 
@@ -104,6 +112,9 @@ class PartsTable(QtWidgets.QTableWidget):
             self.parts[r], self.parts[t] = self.parts[t], self.parts[r]
             self._rebuild(t)
 
+    def refresh(self):
+        self._rebuild(self.currentRow())
+
     def _rebuild(self, select):
         self.setRowCount(0)
         self.setRowCount(len(self.parts))
@@ -120,7 +131,7 @@ class PartsTable(QtWidgets.QTableWidget):
             cb.setCurrentIndex(cb.findData(part["direction"]))
             sp = QtWidgets.QSpinBox()
             sp.setRange(0, 99)
-            sp.setValue(part["initial"])
+            sp.setValue(self.initial_of(r))
             sp.setEnabled(part["direction"] != "initial")
 
             def on_dir(_i, part=part, cb=cb, sp=sp):
@@ -141,7 +152,7 @@ class PartsTable(QtWidgets.QTableWidget):
 
     def sources(self):
         from ...core.eis_split import SplitSource
-        return [SplitSource(x["path"], x["initial"], x["direction"]) for x in self.parts]
+        return [SplitSource(x["path"], self.initial_of(r), x["direction"]) for r, x in enumerate(self.parts)]
 
     # 拖放
     def _drop_paths(self, mime):
@@ -211,14 +222,15 @@ class EISPage(Page):
         pl = QtWidgets.QVBoxLayout(self.parts_box)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(8)
-        self.parts = PartsTable()
+        self.parts = PartsTable(lambda: self.sp_init.value())
         pl.addWidget(self.parts)
         row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
         self.bt_part_add = button("添加…", on_click=self._pick_parts, min_width=84)
         self.bt_part_del = button("移除", on_click=self.parts.remove_current)
         self.bt_part_up = button("上移", on_click=lambda: self.parts.move_current(-1))
         self.bt_part_down = button("下移", on_click=lambda: self.parts.move_current(1))
-        for b in (self.bt_part_add, self.bt_part_del, self.bt_part_up, self.bt_part_down):
+        self.bt_part_clear = button("清空", on_click=self.parts.clear_parts)
+        for b in (self.bt_part_add, self.bt_part_del, self.bt_part_up, self.bt_part_down, self.bt_part_clear):
             row.addWidget(b)
         row.addWidget(muted("按测量先后排列，可以把文件拖进清单", wrap=False), 1)
         pl.addLayout(row)
@@ -306,6 +318,7 @@ class EISPage(Page):
 
         self.sw_multi.toggled.connect(self._on_multi)
         self.parts.changed.connect(self._on_parts_changed)
+        self._multi_seed = ""                  # 上次打开“分几次测”时输入框里的数据
         self._load_settings()
         self._on_multi(False)
         self._sync_enabled()
@@ -393,8 +406,15 @@ class EISPage(Page):
         self.parts_box.setVisible(on)
         self.sp_init.setEnabled(not on)
         self.lb_init.setText("分几次测时，在上面的清单里每份单独设" if on else "前 N 段归入 initial 文件夹（无标签时生效）")
-        if on and not self.parts.parts and self.ed_in.path():
-            self.parts.add_paths([self.ed_in.path()], self.sp_init.value())
+        if on:
+            p = self.ed_in.path()
+            if p and p != self._multi_seed:            # 输入框换成了新的数据：清单从它重新开始
+                have = [os.path.normcase(os.path.abspath(x["path"])) for x in self.parts.parts]
+                if os.path.normcase(os.path.abspath(p)) not in have:
+                    self.parts.clear_parts()
+                    self.parts.add_paths([p])
+            self._multi_seed = p
+            self.parts.refresh()                       # 页面上的初始段数可能改过
 
     def _on_parts_changed(self):
         if self.parts.parts and getattr(self, "_out_auto", False):
@@ -411,7 +431,7 @@ class EISPage(Page):
                 self, "选择原位 EIS 数据文件（可多选）", start,
                 "东华 EIS 数据 (*.xlsx *.xls *.txt *.csv);;所有文件 (*.*)")
         if paths:
-            skipped = self.parts.add_paths(paths, self.sp_init.value())
+            skipped = self.parts.add_paths(paths)
             if skipped:
                 Msg.warn(self, "这些已经在清单里或类型不对，没有加入：\n" + "\n".join(skipped))
 
@@ -420,8 +440,8 @@ class EISPage(Page):
         from ...core import readers
         parts = self.parts.parts
         chi = self.instrument == "chi"
-        if len(parts) < 2:
-            Msg.warn(self, "分几次测时，清单里至少要有两份数据；只有一份时请关掉这个开关。")
+        if not parts:
+            Msg.warn(self, "清单是空的，请先添加数据。")
             return None
         for k, x in enumerate(parts, start=1):
             p = Path(x["path"])
@@ -432,6 +452,15 @@ class EISPage(Page):
             if not good:
                 Msg.warn(self, f"第 {k} 份（{p.name}）" + ("里没有辰华交流阻抗（A.C. Impedance）数据。" if chi else
                                                   "是辰华数据，请在侧边栏切换到辰华，再按文件夹添加。"))
+                return None
+        if len(parts) == 1 and not Msg.ask(self, "清单里只有 1 份数据，只处理这一份吗？"):
+            return None
+        # 活化谱出现在后面几份、第一份却没有：多半是先后排反了
+        src = self.parts.sources()
+        late = [k for k, s in enumerate(src[1:], start=2) if s.direction != "initial" and s.initial_count > 0]
+        if late and src[0].direction != "initial" and src[0].initial_count == 0:
+            if not Msg.ask(self, f"第 1 份的初始段数是 0，第 {'、'.join(map(str, late))} 份却有初始段。\n"
+                                 "清单要按测量先后排列，活化一般在第 1 份里。确定这样处理吗？"):
                 return None
         return Path(parts[0]["path"])
 
@@ -619,7 +648,7 @@ class EISPage(Page):
         kind_label = "输入文件夹（辰华）" if self.instrument == "chi" else "输入文件"
         if o.sources:
             names = {key: text for text, key in PART_CHOICES}
-            src = [f"分 {len(o.sources)} 次测，按顺序合并："] + [
+            src = ["数据清单（按测量先后）："] + [
                 f"  第 {k} 份：{s.path}（{names[s.direction]}，初始段数 {s.initial_count}）"
                 for k, s in enumerate(o.sources, start=1)]
         else:
@@ -806,7 +835,8 @@ class EISPage(Page):
         self.banner.show_message(
             f"<b>已送入 EIS 拟合页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
             f"discharge {g['discharge']}），输入文件夹：{res['drt_dir']}", "success")
-        self.send_to_fit.emit(dict(drt_dir=res["drt_dir"], source=self._source_text(res),
+        name = result_base(res["excel"], replace(self.options(), sources=res.get("sources") or []))
+        self.send_to_fit.emit(dict(drt_dir=res["drt_dir"], source=self._source_text(res), name=name,
                                    count=res["count"], by_group=g, skipped=res["skipped"]))
 
     # ---------- 3) 一键拆分 + DRT

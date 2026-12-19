@@ -585,7 +585,7 @@ class FitPage(Page):
             self.cb_sign.setCurrentIndex(idx_auto)
         self._syncing_ui = False
 
-        src_base = Path(str(info.get("source", "EIS"))).stem
+        src_base = info.get("name") or Path(str(info.get("source", "EIS"))).stem
         count = self.load_from_paths([drt_dir], append=False, source_label=src_base)
         g = info.get("by_group", {})
         extra = f"；另有 {info['skipped']} 段缺少三列数据未送入" if info.get("skipped") else ""

@@ -33,12 +33,23 @@ class SplitOptions:
     sources: list = field(default_factory=list)
 
 
-def result_base(path, opts=None):
-    """结果文件的名字前缀：一份数据用它自己的名字，合并几份时加“_合并N份”。"""
+def _base(path):
     p = Path(path)
-    base = p.name if p.is_dir() else p.stem
-    n = len(opts.sources) if opts is not None else 0
-    return f"{base}_合并{n}份" if n > 1 else base
+    return p.name if p.is_dir() else p.stem
+
+
+def result_base(path, opts=None):
+    """
+    结果文件的名字前缀：一份数据用它自己的名字；合并几份时把名字连起来，如“放电+充电_合并2份”，
+    这样换掉其中一份再做，不会盖掉上一次的结果。名字太长时只留第一份和最后一份。
+    """
+    src = opts.sources if opts is not None else []
+    if len(src) < 2:
+        return _base(path)
+    names = [_base(s.path) for s in src]
+    if len("+".join(names)) > 60:
+        names = [names[0][:30], names[-1][:30]]
+    return f"{'+'.join(names)}_合并{len(src)}份"
 
 
 def source_name(path, opts=None):
