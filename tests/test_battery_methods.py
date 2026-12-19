@@ -143,3 +143,59 @@ def test_long_cycling_preview_does_not_mention_jumps():
     assert g.rows[10][4] == "第 7–10 步共做 1500 遍"
     gitt = battery.generate(BatteryParams(program="gitt", mass_mg=1, spec_cap=372), "neware")
     assert "直到跳转条件满足" in gitt.rows[8][4]
+
+
+# ------------------------------------------------------------------ 充、放电不同倍率
+def _neware_rates(g):
+    """[(工步类型, 倍率, 电流)]，只看充放电工步。2 = 恒流放电，1 = 恒流充电。"""
+    return [(s.get("Step_Type"), s.find("Limit/Main/Rate").get("Value"), s.find("Limit/Main/Curr").get("Value"))
+            for s in _steps(_xml(g.data)) if s.get("Step_Type") in ("1", "2")]
+
+
+def test_split_rates_cycle_neware_and_land():
+    kw = dict(program="cycle", mass_mg=10, spec_cap=100, form_rate=0.1, cycle_rate=1.0,
+              split_rates=True, form_rate_chg=0.05, cycle_rate_chg=0.2, form_cycles=2, cycle_count=50)
+    g = battery.generate(BatteryParams(**kw), "neware")
+    assert _neware_rates(g) == [("2", "0.1", "0.1"), ("1", "0.05", "0.05"), ("2", "1", "1"), ("1", "0.2", "0.2")]
+    assert "化成 充 0.05C / 放 0.1C × 2 圈 + 循环 充 0.2C / 放 1C × 50 圈" in g.summary
+    # 先充电的电池：顺序换过来，倍率仍跟着方向走
+    g = battery.generate(BatteryParams(**kw, first="charge", v_low=3.0, v_high=4.3), "neware")
+    assert _neware_rates(g) == [("1", "0.05", "0.05"), ("2", "0.1", "0.1"), ("1", "0.2", "0.2"), ("2", "1", "1")]
+    d = json.loads(battery.generate(BatteryParams(**kw), "land").data)
+    assert [(s["StepMode"], s["MainParam1"]) for s in d["RealStep"] if s["StepMode"] != 112] == \
+           [(117, 0.1), (118, 0.05), (117, 1.0), (118, 0.2)]
+    h = 180 / 3600 + 2 * (10 + 20 + 20 / 3600) + 50 * (1 + 5 + 20 / 3600)
+    assert g.hours == pytest.approx(h)
+
+
+def test_split_rates_rate_program():
+    base = dict(program="rate", mass_mg=10, spec_cap=100, per_rate=3, split_rates=True)
+    # 固定 0.2C 充、放电倍率变化，最后回到第一段
+    g = battery.generate(BatteryParams(**base, rates=[0.2, 1, 5], rates_chg=[0.2]), "neware")
+    assert [r for _, r, _ in _neware_rates(g)] == ["0.2", "0.2", "1", "0.2", "5", "0.2", "0.2", "0.2"]
+    assert "0.2C → 充 0.2C / 放 1C → 充 0.2C / 放 5C → 0.2C，各 3 圈" in g.summary
+    # 固定放电、充电倍率变化；一一对应
+    p = BatteryParams(**base, rates=[0.5], rates_chg=[0.5, 1], back_to_first=False)
+    assert p.rate_pairs() == [(0.5, 0.5), (0.5, 1)]
+    assert BatteryParams(**base, rates=[1, 2], rates_chg=[3, 4]).rate_pairs() == [(1, 3), (2, 4), (1, 3)]
+    with pytest.raises(SpecError, match="个数要一样"):
+        battery.generate(BatteryParams(**base, rates=[1, 2, 3], rates_chg=[1, 2]), "neware")
+    with pytest.raises(SpecError, match="充电倍率"):
+        battery.generate(BatteryParams(**base, rates=[1, 2], rates_chg=[]), "neware")
+
+
+@pytest.mark.parametrize("inst", ["neware", "land"])
+@pytest.mark.parametrize("prog", ["cycle", "rate"])
+def test_unified_rate_is_default_and_ignores_charge_values(inst, prog):
+    kw = dict(program=prog, mass_mg=10, spec_cap=100)
+    a = battery.build_spec(BatteryParams(**kw), inst)
+    b = battery.build_spec(BatteryParams(**kw, form_rate_chg=9, cycle_rate_chg=9, rates_chg=[9]), inst)
+    c = battery.build_spec(BatteryParams(**kw, split_rates=True), inst)          # 两边填得一样
+    assert a == b == c
+    assert not BatteryParams().split_rates
+
+
+def test_gitt_ignores_split_rates():
+    kw = dict(program="gitt", mass_mg=1.2, spec_cap=372)
+    assert battery.build_spec(BatteryParams(**kw), "neware") == \
+           battery.build_spec(BatteryParams(**kw, split_rates=True, form_rate_chg=5), "neware")

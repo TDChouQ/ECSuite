@@ -12,7 +12,7 @@ import os
 import shutil
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import eis_split
@@ -28,20 +28,46 @@ class SplitOptions:
     # DRT 联动
     drt_use_freq_min: bool = False     # DRT 输入只保留 f >= freq_threshold
     zim_sign: str = "auto"             # auto / keep / flip
+    # 分几次测的数据（eis_split.SplitSource 列表，按测量先后）。非空时按它合并，忽略 initial_count；
+    # 各函数的路径参数传第一份的路径，只用来给结果命名。
+    sources: list = field(default_factory=list)
 
 
-def default_pipeline_zip(excel_path, out_dir=None):
+def result_base(path, opts=None):
+    """结果文件的名字前缀：一份数据用它自己的名字，合并几份时加“_合并N份”。"""
+    p = Path(path)
+    base = p.name if p.is_dir() else p.stem
+    n = len(opts.sources) if opts is not None else 0
+    return f"{base}_合并{n}份" if n > 1 else base
+
+
+def source_name(path, opts=None):
+    """写进清单的数据来源。"""
+    if opts is not None and opts.sources:
+        return " + ".join(Path(s.path).name for s in opts.sources)
+    return Path(path).name
+
+
+def load_segments(path, opts: SplitOptions, log=print, is_chi=False):
+    """按选项读取分段：一份数据，或按顺序合并几份。"""
+    if opts.sources:
+        return eis_split.collect_sources(opts.sources, is_chi=is_chi, log_fn=log)
+    if is_chi:
+        from . import chi_io
+        return chi_io.load_chi_eis_folder(Path(path), initial_count=opts.initial_count, log_fn=log)
+    return eis_split.collect_segments(path, opts.initial_count, log)
+
+
+def default_pipeline_zip(excel_path, out_dir=None, opts=None):
     p = Path(excel_path)
     out_dir = Path(out_dir) if out_dir else p.parent
-    base = p.name if p.is_dir() else p.stem
-    return str(out_dir / f"{base}_EIS分段+DRT.zip")
+    return str(out_dir / f"{result_base(p, opts)}_EIS分段+DRT.zip")
 
 
-def default_drt_input_dir(excel_path, out_dir=None):
+def default_drt_input_dir(excel_path, out_dir=None, opts=None):
     p = Path(excel_path)
     out_dir = Path(out_dir) if out_dir else p.parent
-    base = p.name if p.is_dir() else p.stem
-    return str(out_dir / f"{base}_DRT输入")
+    return str(out_dir / f"{result_base(p, opts)}_DRT输入")
 
 
 def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segments=None):
@@ -54,15 +80,15 @@ def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segme
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_path = None
     if segments is None:
-        segments = eis_split.collect_segments(excel_path, opts.initial_count, log)
+        segments = load_segments(excel_path, opts, log)
         if not segments:
             raise ValueError("未导出任何文件（可能未识别到 Segment 或数据为空）。")
-        zip_path = out_dir / f"{excel_path.stem}_eis_txt.zip"
+        zip_path = out_dir / f"{result_base(excel_path, opts)}_eis_txt.zip"
         eis_split.write_split_zip(segments, zip_path, log, opts.only_three, opts.freq_threshold,
                                   opts.enable_freq_filter, opts.enable_no_freq_neg_zim)
         log(f"分段压缩包：{zip_path}")
 
-    drt_dir = Path(default_drt_input_dir(excel_path, out_dir))
+    drt_dir = Path(default_drt_input_dir(excel_path, out_dir, opts))
     if drt_dir.exists():                       # 只清理本程序上次生成的同名文件夹
         if (drt_dir / eis_split.MANIFEST_NAME).is_file():
             shutil.rmtree(drt_dir)
@@ -71,7 +97,7 @@ def split_to_drt_input(excel_path, out_dir, opts: SplitOptions, log=print, segme
     info = eis_split.export_for_drt(
         segments, drt_dir,
         freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
-        zim_sign=opts.zim_sign, source_name=excel_path.name, log_fn=log)
+        zim_sign=opts.zim_sign, source_name=source_name(excel_path, opts), log_fn=log)
     return dict(drt_dir=str(drt_dir), zip_path=str(zip_path) if zip_path else None,
                 segments=segments, **{k: info[k] for k in ("count", "by_group", "skipped", "zim_sign")})
 
@@ -83,24 +109,22 @@ def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print, segm
     segments 传入时直接复用（不重新读文件夹、不再重写 ZIP）。
     返回 dict(drt_dir, zip_path, count, by_group, skipped, zim_sign, segments)。
     """
-    from . import chi_io
-
     folder, out_dir = Path(folder), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_path = None
     if segments is None:
-        segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
+        segments = load_segments(folder, opts, log, is_chi=True)
         if not segments:
             raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
 
-        zip_path = out_dir / f"{folder.name}_eis_txt.zip"
+        zip_path = out_dir / f"{result_base(folder, opts)}_eis_txt.zip"
         eis_split.write_split_zip(
             segments, zip_path, log, opts.only_three, opts.freq_threshold,
             opts.enable_freq_filter, opts.enable_no_freq_neg_zim,
         )
         log(f"分段压缩包：{zip_path}")
 
-    drt_dir = out_dir / f"{folder.name}_DRT输入"
+    drt_dir = Path(default_drt_input_dir(folder, out_dir, opts))
     if drt_dir.exists():                       # 只清理本程序上次生成的同名文件夹
         if (drt_dir / eis_split.MANIFEST_NAME).is_file():
             shutil.rmtree(drt_dir)
@@ -109,7 +133,7 @@ def chi_folder_to_drt_input(folder, out_dir, opts: SplitOptions, log=print, segm
     info = eis_split.export_for_drt(
         segments, drt_dir,
         freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
-        zim_sign=opts.zim_sign, source_name=folder.name, log_fn=log,
+        zim_sign=opts.zim_sign, source_name=source_name(folder, opts), log_fn=log,
     )
     return dict(
         drt_dir=str(drt_dir),
@@ -125,11 +149,10 @@ def run_chi_folder_and_drt(folder, out_zip, opts: SplitOptions, drt_params,
     """
     一键“CHI 文件夹导入 + DRT”。接口与 run_split_and_drt 对称。
     """
-    from . import chi_io
     if drt_core is None:
         from . import drt_core
     folder = Path(folder)
-    root_name = f"{folder.name}_EIS分段+DRT"
+    root_name = f"{result_base(folder, opts)}_EIS分段+DRT"
     tmp = tempfile.mkdtemp(prefix="ecsuite_")
     try:
         work = Path(tmp) / root_name
@@ -139,7 +162,7 @@ def run_chi_folder_and_drt(folder, out_zip, opts: SplitOptions, drt_params,
         # ---- 阶段 1：导入 CHI 文件夹
         log("【1/2】读取辰华（CHI）原位 EIS 文件夹")
         if progress: progress(0, 1)
-        segments = chi_io.load_chi_eis_folder(folder, initial_count=opts.initial_count, log_fn=log)
+        segments = load_segments(folder, opts, log, is_chi=True)
         if not segments:
             raise ValueError("未在文件夹中找到有效的 CHI 交流阻抗（A.C. Impedance）数据文件。")
         split_zip = Path(tmp) / "split.zip"
@@ -152,7 +175,7 @@ def run_chi_folder_and_drt(folder, out_zip, opts: SplitOptions, drt_params,
         info = eis_split.export_for_drt(
             segments, in_dir,
             freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
-            zim_sign=opts.zim_sign, source_name=folder.name, log_fn=log)
+            zim_sign=opts.zim_sign, source_name=source_name(folder, opts), log_fn=log)
         total = info["count"] + 1
         if progress: progress(1, total)
         if should_stop and should_stop():
@@ -186,7 +209,7 @@ def run_split_and_drt(excel_path, out_zip, opts: SplitOptions, drt_params,
     if drt_core is None:
         from . import drt_core
     excel_path = Path(excel_path)
-    root_name = f"{excel_path.stem}_EIS分段+DRT"
+    root_name = f"{result_base(excel_path, opts)}_EIS分段+DRT"
     tmp = tempfile.mkdtemp(prefix="ecsuite_")
     try:
         work = Path(tmp) / root_name
@@ -196,7 +219,7 @@ def run_split_and_drt(excel_path, out_zip, opts: SplitOptions, drt_params,
         # ---- 阶段 1：分段
         log("【1/2】原位 EIS 分段")
         if progress: progress(0, 1)
-        segments = eis_split.collect_segments(excel_path, opts.initial_count, log)
+        segments = load_segments(excel_path, opts, log)
         if not segments:
             raise ValueError("未识别到任何有效数据段（可能没有 Segment 标记或数据为空）。")
         split_zip = Path(tmp) / "split.zip"
@@ -209,7 +232,7 @@ def run_split_and_drt(excel_path, out_zip, opts: SplitOptions, drt_params,
         info = eis_split.export_for_drt(
             segments, in_dir,
             freq_min=opts.freq_threshold if opts.drt_use_freq_min else None,
-            zim_sign=opts.zim_sign, source_name=excel_path.name, log_fn=log)
+            zim_sign=opts.zim_sign, source_name=source_name(excel_path, opts), log_fn=log)
         total = info["count"] + 1
         if progress: progress(1, total)
         if should_stop and should_stop():

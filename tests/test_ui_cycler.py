@@ -459,3 +459,41 @@ def test_battery_method_page_generates_both_instruments(win, qapp, tmp_path):
     assert out.suffix == ".json"
     d = json.loads(out.read_text(encoding="utf-8"))
     assert d["GeneralAttribute"]["SpiName"] == "G-01" and [s["StepMode"] for s in d["RealStep"]][:3] == [112, 117, 112]
+
+
+def test_battery_method_page_split_rates(win, qapp):
+    """充、放电不同倍率：默认关；打开后两边分开填，GITT 不显示，重启后记住。"""
+    from ecsuite.ui.pages.battery_method_page import BatteryMethodPage
+    from ecsuite.ui.widgets import Msg
+
+    Msg.silent = True
+    win.set_instrument("land")
+    page = win.bmethod_page
+    win.show_page("bmethod")
+    page.set_program("cycle")
+    assert not page.chk_split.isChecked() and not page.params().split_rates
+    assert not page.sp_cyc_rate_chg.isVisible() and page.sp_cyc_rate.isVisible()
+    page.sp_cyc_rate.setValue(1.0)
+    page.chk_split.setChecked(True)
+    assert page.sp_cyc_rate_chg.isVisible() and page.sp_cyc_rate_chg.value() == 1.0    # 从一样的倍率开始改
+    page.sp_cyc_rate_chg.setValue(0.2)
+    assert page.check_and_preview()
+    assert "循环 充 0.2C / 放 1C × 100 圈" in page.lb_summary.text()
+    assert [page.tbl.item(r, 2).text() for r in (6, 8)] == ["1C", "0.2C"]
+
+    page.set_program("rate")
+    assert page.ed_rates_chg.isVisible() and page.lb_rates.text() == "放电倍率 (C)"
+    page.ed_rates.setText("0.2, 1, 5")
+    page.ed_rates_chg.setText("0.2")
+    assert page.check_and_preview() and "充 0.2C / 放 5C" in page.lb_summary.text()
+    page.ed_rates_chg.setText("0.2, 0.5")
+    assert not page.check_and_preview() and "个数要一样" in Msg.history[-1][2]
+
+    again = BatteryMethodPage(win.settings, "land")                                     # 重启后记住
+    assert again.chk_split.isChecked() and again.ed_rates_chg.text() == "0.2, 0.5"
+    win.set_instrument("neware")
+    page.set_program("gitt")
+    assert not page.chk_split.isVisible() and not page.params().split_rates
+    page.set_program("cycle")
+    page.chk_split.setChecked(False)
+    assert not page.sp_cyc_rate_chg.isVisible() and not page.params().split_rates

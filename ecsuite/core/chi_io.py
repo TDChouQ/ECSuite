@@ -368,6 +368,8 @@ def load_chi_eis_folder(
     folder,
     initial_count: int = 2,
     log_fn=print,
+    direction: str = "auto",
+    prev_voltage=None,
 ) -> list[eis_split.Segment]:
     """
     读取文件夹内的 CHI 交流阻抗（A.C. Impedance）txt 文件，返回 eis_split.Segment 列表。
@@ -376,6 +378,8 @@ def load_chi_eis_folder(
     1. 全部 EIS 文件名均匹配 ^E(\\d+)_ → 按该序号升序；
     2. 否则全部有表头 datetime → 按时间升序；
     3. 否则按文件名自然排序。
+
+    direction 不是 "auto" 时，没有标准标签（E03_D500 这类）的谱按它分组；有标准标签的仍以标签为准。
     """
     folder = Path(folder)
     if not folder.is_dir():
@@ -436,6 +440,8 @@ def load_chi_eis_folder(
             used_methods.add("文件名标签")
         else:
             kw_group = _keyword_group(p.stem)
+            if direction != "auto" and kw_group != "initial":
+                kw_group = None                    # 用户指定了方向，不再按文件名猜
             if kw_group is not None:
                 resolved_group = kw_group
                 used_methods.add("文件名关键词")
@@ -452,12 +458,18 @@ def load_chi_eis_folder(
 
     voltages = [x[2] for x in valid]
     if any(x[3] is None for x in valid):
-        fallback_groups = eis_split.classify_segments_monotonic(voltages, initial_count)
-        used_methods.add(f"电位单调性（初始段数={initial_count}）")
+        fallback_groups = eis_split.classify_segments_monotonic(voltages, initial_count, direction=direction,
+                                                                prev_voltage=prev_voltage)
+        used_methods.add(f"电位单调性（初始段数={initial_count}）" if direction == "auto"
+                         else f"手动指定（{direction}，初始段数={initial_count}）")
     else:
         fallback_groups = [None] * len(valid)
 
     log_fn("分组方式：" + " + ".join(sorted(used_methods)))
+    if direction != "auto":
+        other = sorted({x[3] for x in valid if x[3] not in (None, "initial", direction)})
+        if other:
+            log_fn(f"注意：有的文件名标签是 {'、'.join(other)}，和所选的 {direction} 不一致，这些谱以文件名标签为准。")
 
     name_count: dict[tuple[str, str], int] = {}
     segments: list[eis_split.Segment] = []

@@ -9,6 +9,9 @@
   到截止电压由跳转（≤ / ≥）跳出：截止电压和跳转写同一个值时，要是截止电压先生效，这一步正常结束，
   接着弛豫、再回到脉冲，会一直空转到循环次数用完。
 
+充、放电默认用同一个倍率；split_rates 打开时（化成 + 循环、倍率两种程序）充电另用 *_chg 那一组倍率，
+原来的 form_rate / cycle_rate / rates 就只管放电。倍率程序里一边只填一个数，表示这一边固定用这个倍率。
+
 负极半电池先放电（嵌锂）；正极半电池、全电池先充电。新威按 质量 × 标称比容量 × 倍率 算出电流写进文件；
 蓝电用倍率工步，电流在启动通道时按填写的质量和比容量换算，所以生成蓝电方案不需要质量。
 工步的写法和 battery-test-methods skill 的示例程序一致（examples/neware_*.yaml、land_formation_cycle.yaml）。
@@ -54,6 +57,34 @@ class BatteryParams:
     pulse_s: float = 1800.0
     relax_s: float = 7200.0
     gitt_both: bool = True                 # 两个方向都测
+    split_rates: bool = False              # 充、放电用不同倍率（GITT 不用）
+    form_rate_chg: float = 0.1
+    cycle_rate_chg: float = 0.5
+    rates_chg: list = field(default_factory=lambda: [0.1, 0.2, 0.5, 1.0, 2.0])
+
+    def split(self) -> bool:
+        return bool(self.split_rates) and self.program != "gitt"
+
+    def form_pair(self) -> tuple[float, float]:
+        """化成的 (放电倍率, 充电倍率)。"""
+        return self.form_rate, (self.form_rate_chg if self.split() else self.form_rate)
+
+    def cycle_pair(self) -> tuple[float, float]:
+        return self.cycle_rate, (self.cycle_rate_chg if self.split() else self.cycle_rate)
+
+    def rate_pairs(self) -> list[tuple[float, float]]:
+        """倍率程序每一段的 (放电倍率, 充电倍率)，含最后回到第一段。个数对不上时抛 SpecError。"""
+        d, c = list(self.rates), list(self.rates_chg if self.split() else self.rates)
+        if len(d) != len(c):
+            if len(d) == 1:
+                d *= len(c)
+            elif len(c) == 1:
+                c *= len(d)
+            else:
+                raise SpecError(f"放电倍率有 {len(d)} 个、充电倍率有 {len(c)} 个，个数要一样；"
+                                f"某一边只填一个数时，表示这一边固定用这个倍率")
+        pairs = list(zip(d, c))
+        return pairs + pairs[:1] if self.back_to_first and len(pairs) > 1 else pairs
 
     def protect(self) -> tuple[float, float]:
         lo = self.protect_low if self.protect_low is not None else round(self.v_low - 0.5, 4)
@@ -103,15 +134,24 @@ def validate(p: BatteryParams, instrument: str) -> list[str]:
     if p.program == "cycle":
         if p.form_cycles < 0 or int(p.form_cycles) != p.form_cycles:
             errs.append("化成圈数要是 0 或正整数")
+        sides = ("放电", "充电") if p.split() else ("",)
         if p.form_cycles:
-            _pos(p.form_rate, "化成倍率", errs)
-        _pos(p.cycle_rate, "循环倍率", errs)
+            for r, side in zip(p.form_pair(), sides):
+                _pos(r, f"化成{side}倍率", errs)
+        for r, side in zip(p.cycle_pair(), sides):
+            _pos(r, f"循环{side}倍率", errs)
         _pos(p.cycle_count, "循环圈数", errs, integer=True)
     elif p.program == "rate":
-        if not p.rates:
-            errs.append("至少要有一个倍率")
-        for r in p.rates:
-            _pos(r, f"倍率 {r}", errs)
+        for rates, side in ((p.rates, "放电"), (p.rates_chg, "充电")) if p.split() else ((p.rates, ""),):
+            if not rates:
+                errs.append(f"至少要有一个{side}倍率")
+            for r in rates:
+                _pos(r, f"{side}倍率 {r}", errs)
+        if not errs:
+            try:
+                p.rate_pairs()
+            except SpecError as e:
+                errs.append(str(e))
         _pos(p.per_rate, "每个倍率的圈数", errs, integer=True)
     elif p.program == "gitt":
         if instrument == "land":
@@ -139,12 +179,14 @@ def _kinds(p: BatteryParams, instrument: str):
     return (dchg, chg) if p.first == "discharge" else (chg, dchg)
 
 
-def _block(p, instrument, label, rate, count):
+def _block(p, instrument, label, pair, count):
+    """一段循环。pair：(放电倍率, 充电倍率)。"""
     (t1, v1, _), (t2, v2, _) = _kinds(p, instrument)
+    r1, r2 = (pair[0] if t.endswith("dchg") else pair[1] for t in (t1, t2))
     return [
-        {"type": t1, "rate": rate, "stop_v": v1, "label": label},
+        {"type": t1, "rate": r1, "stop_v": v1, "label": label},
         {"type": "rest", "time": p.rest_s},
-        {"type": t2, "rate": rate, "stop_v": v2},
+        {"type": t2, "rate": r2, "stop_v": v2},
         {"type": "rest", "time": p.rest_s},
         {"type": "cycle", "from": label, "count": int(count)},
     ]
@@ -154,16 +196,14 @@ def build_steps(p: BatteryParams, instrument: str) -> list[dict]:
     steps = [{"type": "rest", "time": p.rest_start_s}]
     if p.program == "cycle":
         if p.form_cycles:
-            steps += _block(p, instrument, "form", p.form_rate, p.form_cycles)
-        steps += _block(p, instrument, "cyc", p.cycle_rate, p.cycle_count)
+            steps += _block(p, instrument, "form", p.form_pair(), p.form_cycles)
+        steps += _block(p, instrument, "cyc", p.cycle_pair(), p.cycle_count)
     elif p.program == "rate":
-        for k, r in enumerate(p.rates):
-            steps += _block(p, instrument, f"r{k}", r, p.per_rate)
-        if p.back_to_first and len(p.rates) > 1:
-            steps += _block(p, instrument, "back", p.rates[0], p.per_rate)
+        for k, pair in enumerate(p.rate_pairs()):
+            steps += _block(p, instrument, f"r{k}", pair, p.per_rate)
     else:
         if p.gitt_form_cycles:
-            steps += _block(p, instrument, "form", p.form_rate, p.gitt_form_cycles)
+            steps += _block(p, instrument, "form", p.form_pair(), p.gitt_form_cycles)
         (t1, v1, _), (t2, v2, _) = _kinds(p, instrument)
         op = lambda t: "<=" if t.endswith("dchg") else ">="        # noqa: E731
         nxt = "half2" if p.gitt_both else "done"
@@ -244,18 +284,16 @@ def preview_rows(spec: dict, instrument: str) -> list[tuple]:
 
 def estimate_hours(p: BatteryParams) -> Optional[float]:
     """按标称容量全部充放估算的总时长（小时）；实际容量低于标称时会更短。"""
-    def cycles(rate, n):
-        return n * (2.0 / rate + 2 * p.rest_s / 3600.0)
+    def cycles(pair, n):
+        return n * (1.0 / pair[0] + 1.0 / pair[1] + 2 * p.rest_s / 3600.0)
     h = p.rest_start_s / 3600.0
     if p.program == "cycle":
-        h += (cycles(p.form_rate, p.form_cycles) if p.form_cycles else 0) + cycles(p.cycle_rate, p.cycle_count)
+        h += (cycles(p.form_pair(), p.form_cycles) if p.form_cycles else 0) + cycles(p.cycle_pair(), p.cycle_count)
     elif p.program == "rate":
-        h += sum(cycles(r, p.per_rate) for r in p.rates)
-        if p.back_to_first and len(p.rates) > 1:
-            h += cycles(p.rates[0], p.per_rate)
+        h += sum(cycles(pair, p.per_rate) for pair in p.rate_pairs())
     else:
         if p.gitt_form_cycles:
-            h += cycles(p.form_rate, p.gitt_form_cycles)
+            h += cycles(p.form_pair(), p.gitt_form_cycles)
         n = math.ceil(1.0 / (p.pulse_rate * p.pulse_s / 3600.0))
         h += (2 if p.gitt_both else 1) * n * (p.pulse_s + p.relax_s) / 3600.0
     return h
@@ -266,13 +304,22 @@ def gitt_pulse_count(p: BatteryParams) -> int:
     return math.ceil(1.0 / (p.pulse_rate * p.pulse_s / 3600.0))
 
 
+def pair_text(pair) -> str:
+    """(放电倍率, 充电倍率) → “0.5C” 或 “充 0.2C / 放 1C”。"""
+    d, c = pair
+    return f"{num(d)}C" if d == c else f"充 {num(c)}C / 放 {num(d)}C"
+
+
 def summary_text(p: BatteryParams, instrument: str, n_steps: int) -> str:
     if p.program == "cycle":
-        what = (f"化成 {num(p.form_rate)}C × {p.form_cycles} 圈 + " if p.form_cycles else "") + \
-               f"循环 {num(p.cycle_rate)}C × {p.cycle_count} 圈"
+        what = (f"化成 {pair_text(p.form_pair())} × {p.form_cycles} 圈 + " if p.form_cycles else "") + \
+               f"循环 {pair_text(p.cycle_pair())} × {p.cycle_count} 圈"
     elif p.program == "rate":
-        seq = [num(r) for r in p.rates] + ([num(p.rates[0])] if p.back_to_first and len(p.rates) > 1 else [])
-        what = f"倍率 {' → '.join(seq)} C，各 {p.per_rate} 圈"
+        pairs = p.rate_pairs()
+        if all(d == c for d, c in pairs):
+            what = f"倍率 {' → '.join(num(d) for d, _ in pairs)} C，各 {p.per_rate} 圈"
+        else:
+            what = f"倍率 {' → '.join(pair_text(x) for x in pairs)}，各 {p.per_rate} 圈"
     else:
         what = (f"化成 {num(p.form_rate)}C × {p.gitt_form_cycles} 圈，" if p.gitt_form_cycles else "") + \
                f"脉冲 {num(p.pulse_rate)}C × {human_time(p.pulse_s)} + 弛豫 {human_time(p.relax_s)}，" \

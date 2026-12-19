@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """原位 EIS 分段页（支持东华 xlsx/xls/txt/csv 与辰华 CHI 文件夹，含与 DRT 的联动）。"""
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
@@ -12,6 +13,7 @@ from ..workers import FuncWorker
 
 SIGN_CHOICES = [("自动判断", "auto"), ("保持不变", "keep"), ("取反（数据存的是 −Z″）", "flip")]
 DONGHUA_EXTS = (".xlsx", ".xls", ".txt", ".csv")
+PART_CHOICES = [("自动判断", "auto"), ("只有放电", "discharge"), ("只有充电", "charge"), ("只有活化 / 开路", "initial")]
 
 
 def _folder_has_chi_eis(folder: Path) -> bool:
@@ -35,6 +37,129 @@ def _folder_first_donghua_file(folder: Path):
             except Exception:
                 continue
     return None
+
+
+def result_base(path, opts):
+    from ...core.pipeline import result_base as rb
+    return rb(path, opts)
+
+
+class PartsTable(QtWidgets.QTableWidget):
+    """分几次测的数据清单：按测量先后排列，每份单独设“测了什么”和初始段数。"""
+    changed = QtCore.pyqtSignal()
+
+    def __init__(self):
+        super().__init__(0, 4)
+        self.parts = []                 # [{path, direction, initial}]
+        self.mode, self.exts = "file", DONGHUA_EXTS
+        self.setHorizontalHeaderLabels(["先后", "数据", "测了什么", "初始段数"])
+        self.verticalHeader().setVisible(False)
+        self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        hh = self.horizontalHeader()
+        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        for c, w in ((2, 170), (3, 96)):
+            hh.setSectionResizeMode(c, QtWidgets.QHeaderView.Fixed)
+            self.setColumnWidth(c, w)
+        self.verticalHeader().setDefaultSectionSize(40)
+        self.setFixedHeight(168)
+        self.setAcceptDrops(True)
+
+    def accepts(self, p):
+        if self.mode == "dir":
+            return os.path.isdir(p)
+        return os.path.isfile(p) and p.lower().endswith(self.exts)
+
+    def add_paths(self, paths, first_initial=2):
+        """加入几份数据；已经在清单里的跳过。返回跳过的名字。"""
+        skipped = []
+        have = {os.path.normcase(os.path.abspath(x["path"])) for x in self.parts}
+        for p in paths:
+            p = os.path.normpath(p)
+            key = os.path.normcase(os.path.abspath(p))
+            if key in have or not self.accepts(p):
+                skipped.append(os.path.basename(p))
+                continue
+            have.add(key)
+            # 活化一般只在第一份里做，后面几份默认没有初始段
+            self.parts.append(dict(path=p, direction="auto", initial=0 if self.parts else int(first_initial)))
+        self._rebuild(len(self.parts) - 1)
+        return skipped
+
+    def clear_parts(self):
+        self.parts = []
+        self._rebuild(-1)
+
+    def remove_current(self):
+        r = self.currentRow()
+        if 0 <= r < len(self.parts):
+            self.parts.pop(r)
+            self._rebuild(min(r, len(self.parts) - 1))
+
+    def move_current(self, step):
+        r, t = self.currentRow(), self.currentRow() + step
+        if 0 <= r < len(self.parts) and 0 <= t < len(self.parts):
+            self.parts[r], self.parts[t] = self.parts[t], self.parts[r]
+            self._rebuild(t)
+
+    def _rebuild(self, select):
+        self.setRowCount(0)
+        self.setRowCount(len(self.parts))
+        for r, part in enumerate(self.parts):
+            it = QtWidgets.QTableWidgetItem(str(r + 1))
+            it.setTextAlignment(QtCore.Qt.AlignCenter)
+            self.setItem(r, 0, it)
+            it = QtWidgets.QTableWidgetItem(os.path.basename(part["path"]))
+            it.setToolTip(part["path"])
+            self.setItem(r, 1, it)
+            cb = QtWidgets.QComboBox()
+            for text, key in PART_CHOICES:
+                cb.addItem(text, key)
+            cb.setCurrentIndex(cb.findData(part["direction"]))
+            sp = QtWidgets.QSpinBox()
+            sp.setRange(0, 99)
+            sp.setValue(part["initial"])
+            sp.setEnabled(part["direction"] != "initial")
+
+            def on_dir(_i, part=part, cb=cb, sp=sp):
+                part["direction"] = cb.currentData()
+                sp.setEnabled(part["direction"] != "initial")
+                self.changed.emit()
+
+            def on_init(v, part=part):
+                part["initial"] = v
+                self.changed.emit()
+            cb.currentIndexChanged.connect(on_dir)
+            sp.valueChanged.connect(on_init)
+            self.setCellWidget(r, 2, cb)
+            self.setCellWidget(r, 3, sp)
+        if 0 <= select < len(self.parts):
+            self.selectRow(select)
+        self.changed.emit()
+
+    def sources(self):
+        from ...core.eis_split import SplitSource
+        return [SplitSource(x["path"], x["initial"], x["direction"]) for x in self.parts]
+
+    # 拖放
+    def _drop_paths(self, mime):
+        return [p for p in (u.toLocalFile() for u in mime.urls()) if p and self.accepts(p)]
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and self._drop_paths(e.mimeData()):
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = self._drop_paths(e.mimeData())
+        if paths:
+            self.add_paths(paths)
+            e.acceptProposedAction()
 
 
 class EISPage(Page):
@@ -69,6 +194,7 @@ class EISPage(Page):
         g = QtWidgets.QGridLayout()
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(8)
+        self.in_row = (self.lb_in, self.ed_in, self.bt_in)
         g.addWidget(self.lb_in, 0, 0)
         g.addWidget(self.ed_in, 0, 1)
         g.addWidget(self.bt_in, 0, 2)
@@ -76,7 +202,29 @@ class EISPage(Page):
         g.addWidget(self.ed_out, 1, 1)
         g.addWidget(button("选择文件夹…", on_click=self._pick_out, min_width=108), 1, 2)
         g.setColumnStretch(1, 1)
+        # 分几次测的数据
+        self.sw_multi = Switch("数据分几次测（如先测活化 + 放电，再测充电），按顺序合并成一套", False)
+        self.sw_multi.setToolTip("电位点太多、仪器一个方法装不下时，常把充电和放电分成两次测。\n"
+                                 "打开后把几份数据按测量先后加进清单，合并后一起分段、做 DRT 和拟合。")
+        card.add(self.sw_multi)
+        self.parts_box = QtWidgets.QWidget()
+        pl = QtWidgets.QVBoxLayout(self.parts_box)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(8)
+        self.parts = PartsTable()
+        pl.addWidget(self.parts)
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
+        self.bt_part_add = button("添加…", on_click=self._pick_parts, min_width=84)
+        self.bt_part_del = button("移除", on_click=self.parts.remove_current)
+        self.bt_part_up = button("上移", on_click=lambda: self.parts.move_current(-1))
+        self.bt_part_down = button("下移", on_click=lambda: self.parts.move_current(1))
+        for b in (self.bt_part_add, self.bt_part_del, self.bt_part_up, self.bt_part_down):
+            row.addWidget(b)
+        row.addWidget(muted("按测量先后排列，可以把文件拖进清单", wrap=False), 1)
+        pl.addLayout(row)
+        card.add(self.parts_box)
         card.add(g)
+        self.parts_box.hide()
         self.body.addWidget(card)
 
         two = QtWidgets.QHBoxLayout()
@@ -90,7 +238,8 @@ class EISPage(Page):
         self.sp_init.setFixedWidth(84)
         row.addWidget(QtWidgets.QLabel("初始段数"))
         row.addWidget(self.sp_init)
-        row.addWidget(muted("前 N 段归入 initial 文件夹（无标签时生效）", wrap=False), 1)
+        self.lb_init = muted("", wrap=False)
+        row.addWidget(self.lb_init, 1)
         card.add(row)
         card.add(hline())
         self.sw_three = Switch("仅导出三列（Freq / Zre / Zim）且不包含标题行", False)
@@ -155,7 +304,10 @@ class EISPage(Page):
         self.log = LogView()
         self.body.addWidget(log_card(self.log), 1)
 
+        self.sw_multi.toggled.connect(self._on_multi)
+        self.parts.changed.connect(self._on_parts_changed)
         self._load_settings()
+        self._on_multi(False)
         self._sync_enabled()
         self.set_drt_core(None)
         self.refresh_params_summary()
@@ -163,7 +315,11 @@ class EISPage(Page):
 
     # ---------- 仪器切换
     def set_instrument(self, name):
-        self.instrument = normalize_instrument(name)
+        old, self.instrument = self.instrument, normalize_instrument(name)
+        self.parts.mode = "dir" if self.instrument == "chi" else "file"
+        if old != self.instrument:
+            self.parts.clear_parts()               # 东华的文件和辰华的文件夹不能混在一起
+        self.bt_part_add.setText("添加文件夹…" if self.instrument == "chi" else "添加文件…")
         if self.instrument == "chi":
             self.lb_desc.setText(
                 "读取辰华（CHI）原位 EIS 数据文件夹（多个 .txt），自动按文件名标签或时间排序，"
@@ -202,7 +358,7 @@ class EISPage(Page):
 
     def _save_settings(self):
         s = self.settings
-        in_p = self.ed_in.path()
+        in_p = self.parts.parts[0]["path"] if self.sw_multi.isChecked() and self.parts.parts else self.ed_in.path()
         s.setValue("eis/out_dir", self.ed_out.path())
         s.setValue("eis/last_dir", in_p if os.path.isdir(in_p) else os.path.dirname(in_p))
         s.setValue("eis/only_three", self.sw_three.isChecked())
@@ -229,6 +385,55 @@ class EISPage(Page):
             self.lb_params.setText("DRT 参数：" + text)
         except ValueError as e:
             self.lb_params.setText(f"DRT 参数有误：{e}")
+
+    # ---------- 分几次测的数据
+    def _on_multi(self, on):
+        for w in self.in_row:
+            w.setVisible(not on)
+        self.parts_box.setVisible(on)
+        self.sp_init.setEnabled(not on)
+        self.lb_init.setText("分几次测时，在上面的清单里每份单独设" if on else "前 N 段归入 initial 文件夹（无标签时生效）")
+        if on and not self.parts.parts and self.ed_in.path():
+            self.parts.add_paths([self.ed_in.path()], self.sp_init.value())
+
+    def _on_parts_changed(self):
+        if self.parts.parts and getattr(self, "_out_auto", False):
+            self.ed_out.setText(os.path.dirname(self.parts.parts[0]["path"]))
+
+    def _pick_parts(self):
+        last = self.parts.parts[-1]["path"] if self.parts.parts else ""
+        start = os.path.dirname(last) or self.settings.value("eis/last_dir", "")
+        if self.instrument == "chi":
+            p = QtWidgets.QFileDialog.getExistingDirectory(self, "选择辰华原位 EIS 数据文件夹", start)
+            paths = [p] if p else []
+        else:
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+                self, "选择原位 EIS 数据文件（可多选）", start,
+                "东华 EIS 数据 (*.xlsx *.xls *.txt *.csv);;所有文件 (*.*)")
+        if paths:
+            skipped = self.parts.add_paths(paths, self.sp_init.value())
+            if skipped:
+                Msg.warn(self, "这些已经在清单里或类型不对，没有加入：\n" + "\n".join(skipped))
+
+    def _check_parts(self):
+        """分几次测时的检查。通过时返回第一份的路径，否则提示并返回 None。"""
+        from ...core import readers
+        parts = self.parts.parts
+        chi = self.instrument == "chi"
+        if len(parts) < 2:
+            Msg.warn(self, "分几次测时，清单里至少要有两份数据；只有一份时请关掉这个开关。")
+            return None
+        for k, x in enumerate(parts, start=1):
+            p = Path(x["path"])
+            if not (p.is_dir() if chi else p.is_file()):
+                Msg.warn(self, f"第 {k} 份数据不存在：{p}")
+                return None
+            good = _folder_has_chi_eis(p) if chi else readers.detect_format(p) != "chi"
+            if not good:
+                Msg.warn(self, f"第 {k} 份（{p.name}）" + ("里没有辰华交流阻抗（A.C. Impedance）数据。" if chi else
+                                                  "是辰华数据，请在侧边栏切换到辰华，再按文件夹添加。"))
+                return None
+        return Path(parts[0]["path"])
 
     # ---------- 选择与 CHI 预览
     def _on_in_changed(self, _):
@@ -295,10 +500,20 @@ class EISPage(Page):
         return SplitOptions(
             only_three=self.sw_three.isChecked(), initial_count=self.sp_init.value(), freq_threshold=th,
             enable_freq_filter=self.sw_freq.isChecked(), enable_no_freq_neg_zim=self.sw_neg.isChecked(),
-            drt_use_freq_min=self.sw_drt_freq.isChecked(), zim_sign=self.cb_sign.currentData())
+            drt_use_freq_min=self.sw_drt_freq.isChecked(), zim_sign=self.cb_sign.currentData(),
+            sources=self.parts.sources() if self.sw_multi.isChecked() else [])
 
     def _check_inputs(self):
         in_path, out_dir = self.ed_in.path(), self.ed_out.path()
+        if self.sw_multi.isChecked():
+            p = self._check_parts()
+            if p is None:
+                return None
+            if not out_dir:
+                Msg.warn(self, "请先选择输出文件夹。")
+                return None
+            self._save_settings()
+            return p, Path(out_dir)
         if not in_path:
             msg = "请先选择辰华原位 EIS 数据文件夹。" if self.instrument == "chi" else "请先选择输入Excel文件。"
             Msg.warn(self, msg)
@@ -402,8 +617,14 @@ class EISPage(Page):
 
     def _log_header(self, in_path, target, o):
         kind_label = "输入文件夹（辰华）" if self.instrument == "chi" else "输入文件"
-        return [f"{kind_label}：{in_path}", f"输出压缩包：{target}", f"仅导出三列：{o.only_three}",
-                f"初始段数：{o.initial_count}", f"频率阈值：{o.freq_threshold} Hz",
+        if o.sources:
+            names = {key: text for text, key in PART_CHOICES}
+            src = [f"分 {len(o.sources)} 次测，按顺序合并："] + [
+                f"  第 {k} 份：{s.path}（{names[s.direction]}，初始段数 {s.initial_count}）"
+                for k, s in enumerate(o.sources, start=1)]
+        else:
+            src = [f"{kind_label}：{in_path}", f"初始段数：{o.initial_count}"]
+        return src + [f"输出压缩包：{target}", f"仅导出三列：{o.only_three}", f"频率阈值：{o.freq_threshold} Hz",
                 f"额外导出 Freq≥阈值：{o.enable_freq_filter}，额外导出去掉Freq且第三列乘-1：{o.enable_no_freq_neg_zim}",
                 "-" * 40]
 
@@ -417,28 +638,25 @@ class EISPage(Page):
         in_path, out_dir = chk
         is_chi = self.instrument == "chi"
         o = self.options()
-        base_name = in_path.name if is_chi else in_path.stem
+        base_name = result_base(in_path, o)
         zip_path = out_dir / f"{base_name}_eis_txt.zip"
         header = self._log_header(in_path, zip_path, o)
 
         def job(log, progress, should_stop):
-            from ...core import eis_split
+            from ...core import eis_split, pipeline
             for line in header:
                 log(line)
             out_dir.mkdir(parents=True, exist_ok=True)
-            if is_chi:
-                from ...core import chi_io
-                segs = chi_io.load_chi_eis_folder(in_path, o.initial_count, log)
+            segs = pipeline.load_segments(in_path, o, log, is_chi)
+            if is_chi or o.sources:
                 for s in segs:
                     log(f"  #{s.index:02d} {s.sheet}  E={s.voltage:.4f}V  [{s.group}]")
-            else:
-                segs = eis_split.collect_segments(in_path, o.initial_count, log)
             n = 0
             if segs:
                 n = eis_split.write_split_zip(segs, zip_path, log, o.only_three, o.freq_threshold,
                                               o.enable_freq_filter, o.enable_no_freq_neg_zim)
             return dict(n=n, segments=segs, excel=in_path, out_dir=out_dir, zip_path=str(zip_path),
-                        is_chi=is_chi, counts=eis_split.group_counts(segs))
+                        is_chi=is_chi, counts=eis_split.group_counts(segs), sources=o.sources)
 
         self._start(job, self._split_done, "拆分中")
 
@@ -470,7 +688,7 @@ class EISPage(Page):
         in_path, out_dir = chk
         is_chi = self.instrument == "chi"
         o = self.options()
-        base_name = in_path.name if is_chi else in_path.stem
+        base_name = result_base(in_path, o)
         header = self._log_header(in_path, out_dir / f"{base_name}_eis_txt.zip", o)
 
         def job(log, progress, should_stop):
@@ -481,7 +699,7 @@ class EISPage(Page):
                 r = pipeline.chi_folder_to_drt_input(in_path, out_dir, o, log)
             else:
                 r = pipeline.split_to_drt_input(in_path, out_dir, o, log)
-            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi)
+            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi, sources=o.sources)
             return r
 
         self._start(job, self._send_done, "拆分并准备 DRT 输入")
@@ -490,7 +708,8 @@ class EISPage(Page):
         """把上一次拆分的结果送入 DRT（不重新读文件）。"""
         if self._busy() or not self.last:
             return
-        last, o = self.last, self.options()
+        last = self.last
+        o = replace(self.options(), sources=last.get("sources") or [])     # 名字和来源跟着那次拆分走
         is_chi = bool(last.get("is_chi"))
 
         def job(log, progress, should_stop):
@@ -501,7 +720,8 @@ class EISPage(Page):
             else:
                 r = pipeline.split_to_drt_input(last["excel"], last["out_dir"], o, log,
                                                 segments=last["segments"])
-            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi)
+            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi,
+                     sources=o.sources)
             return r
 
         self._start(job, self._send_done, "准备 DRT 输入")
@@ -509,7 +729,8 @@ class EISPage(Page):
     def _send_done(self, res):
         self.pbar.setRange(0, 1); self.pbar.setValue(1)
         self.last = dict(segments=res["segments"], excel=res["excel"], out_dir=res["out_dir"],
-                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False))
+                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False),
+                         sources=res.get("sources") or [])
         self.last_zip = res.get("zip_path")
         g = res["by_group"]
         self.status.emit(f"原位 EIS：已送入 DRT，共 {res['count']} 条谱")
@@ -517,8 +738,13 @@ class EISPage(Page):
         self.banner.show_message(
             f"<b>已送入 DRT 页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
             f"discharge {g['discharge']}），DRT 输入文件夹：{res['drt_dir']}", "success")
-        self.send_to_drt.emit(dict(drt_dir=res["drt_dir"], source=os.path.basename(str(res["excel"])),
+        self.send_to_drt.emit(dict(drt_dir=res["drt_dir"], source=self._source_text(res),
                                    count=res["count"], by_group=g, skipped=res["skipped"]))
+
+    @staticmethod
+    def _source_text(res):
+        src = res.get("sources") or []
+        return " + ".join(os.path.basename(s.path) for s in src) if src else os.path.basename(str(res["excel"]))
 
     # ---------- 2b) 拆分并送入 EIS 拟合页面
     def run_send_fit(self):
@@ -530,7 +756,7 @@ class EISPage(Page):
         in_path, out_dir = chk
         is_chi = self.instrument == "chi"
         o = self.options()
-        base_name = in_path.name if is_chi else in_path.stem
+        base_name = result_base(in_path, o)
         header = self._log_header(in_path, out_dir / f"{base_name}_eis_txt.zip", o)
 
         def job(log, progress, should_stop):
@@ -541,7 +767,7 @@ class EISPage(Page):
                 r = pipeline.chi_folder_to_drt_input(in_path, out_dir, o, log)
             else:
                 r = pipeline.split_to_drt_input(in_path, out_dir, o, log)
-            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi)
+            r.update(excel=in_path, out_dir=out_dir, is_chi=is_chi, sources=o.sources)
             return r
 
         self._start(job, self._send_fit_done, "拆分并准备拟合输入")
@@ -550,7 +776,8 @@ class EISPage(Page):
         """把上一次拆分的结果送入 EIS 拟合页（不重新读文件）。"""
         if self._busy() or not self.last:
             return
-        last, o = self.last, self.options()
+        last = self.last
+        o = replace(self.options(), sources=last.get("sources") or [])     # 名字和来源跟着那次拆分走
         is_chi = bool(last.get("is_chi"))
 
         def job(log, progress, should_stop):
@@ -561,7 +788,8 @@ class EISPage(Page):
             else:
                 r = pipeline.split_to_drt_input(last["excel"], last["out_dir"], o, log,
                                                 segments=last["segments"])
-            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi)
+            r.update(excel=last["excel"], out_dir=last["out_dir"], zip_path=last["zip_path"], is_chi=is_chi,
+                     sources=o.sources)
             return r
 
         self._start(job, self._send_fit_done, "准备拟合输入")
@@ -569,7 +797,8 @@ class EISPage(Page):
     def _send_fit_done(self, res):
         self.pbar.setRange(0, 1); self.pbar.setValue(1)
         self.last = dict(segments=res["segments"], excel=res["excel"], out_dir=res["out_dir"],
-                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False))
+                         zip_path=res.get("zip_path"), is_chi=res.get("is_chi", False),
+                         sources=res.get("sources") or [])
         self.last_zip = res.get("zip_path")
         g = res["by_group"]
         self.status.emit(f"原位 EIS：已送入拟合，共 {res['count']} 条谱")
@@ -577,7 +806,7 @@ class EISPage(Page):
         self.banner.show_message(
             f"<b>已送入 EIS 拟合页面</b>：{res['count']} 条谱（initial {g['initial']} / charge {g['charge']} / "
             f"discharge {g['discharge']}），输入文件夹：{res['drt_dir']}", "success")
-        self.send_to_fit.emit(dict(drt_dir=res["drt_dir"], source=os.path.basename(str(res["excel"])),
+        self.send_to_fit.emit(dict(drt_dir=res["drt_dir"], source=self._source_text(res),
                                    count=res["count"], by_group=g, skipped=res["skipped"]))
 
     # ---------- 3) 一键拆分 + DRT
@@ -601,7 +830,7 @@ class EISPage(Page):
             return Msg.warn(self, f"DRT 参数有误：{e}\n请到 DRT 页面修改。")
         from ...core import pipeline
         o = self.options()
-        out_zip = pipeline.default_pipeline_zip(in_path, out_dir)
+        out_zip = pipeline.default_pipeline_zip(in_path, out_dir, o)
         if os.path.exists(out_zip) and not Msg.ask(self, f"{out_zip}\n已存在，要覆盖吗？", "文件已存在"):
             return
         header = self._log_header(in_path, out_zip, o) + [f"DRT 参数：{text}", "-" * 40]

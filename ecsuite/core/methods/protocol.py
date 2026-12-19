@@ -232,7 +232,10 @@ def insitu_warnings(p: InsituParams) -> list[str]:
 
     # G2: 关闭化成时，提醒首点需位于开路电位的前进方向上
     if not p.do_formation:
-        if p.cell_type == CellType.ANODE:
+        dis_first = p.cell_type == CellType.ANODE
+        if not (p.discharge_points if dis_first else p.charge_points):
+            dis_first = not dis_first            # 先测的方向没有取点：分两次测的第二次
+        if dis_first:
             warns.append("已关闭化成循环：请确保首个放电阶梯点低于电池当前开路电位（OCP），否则第一步恒流会立即结束。")
         else:
             warns.append("已关闭化成循环：请确保首个充电阶梯点高于电池当前开路电位（OCP），否则第一步恒流会立即结束。")

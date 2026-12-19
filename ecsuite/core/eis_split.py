@@ -3,6 +3,7 @@
 原位 EIS 分段（原 ECTools 的 EIS_Splitter 逻辑，不依赖界面）。
 
 - collect_segments()  读取东华工作站导出的原位 EIS Excel，分段、识别表头、按电位分类
+- collect_sources()   分几次测的数据（如先测活化 + 放电，再测充电）：按顺序读几个文件，合并成一套分段结果
 - split_and_zip()     与原版完全相同的 ZIP 导出（签名、文件名、内容都不变）
 - export_for_drt()    新增：把分段结果导出成 DRT 可直接读取的文件夹（联动用）
 """
@@ -20,6 +21,8 @@ import pandas as pd
 from .readers import read_sheets
 
 GROUPS = ("initial", "charge", "discharge")
+# 一个文件里（除初始段外）测的是什么：自动判断 / 只有充电 / 只有放电 / 全部是活化、开路等初始谱
+DIRECTIONS = ("auto", "charge", "discharge", "initial")
 MANIFEST_NAME = "drt_manifest.json"
 
 SEGMENT_REGEXES = [
@@ -230,7 +233,8 @@ def to_three_cols_no_header(df: pd.DataFrame):
 # ----------------------------------------------------------------------
 # 分类：initial / charge / discharge
 # ----------------------------------------------------------------------
-def classify_segments_monotonic(voltages, initial_count: int, eps: float = 1e-6):
+def classify_segments_monotonic(voltages, initial_count: int, eps: float = 1e-6, direction: str = "auto",
+                                prev_voltage=None):
     """
     输入：电位数组 voltages（float 列表），和 initial_count（前 N 段视为 initial）
     输出：与 voltages 等长的标签列表：
@@ -240,10 +244,20 @@ def classify_segments_monotonic(voltages, initial_count: int, eps: float = 1e-6)
     1. 前 initial_count 段 → "initial"
     2. 取剩余序列 rest，计算 diff，去掉小抖动（|diff| < eps → 0）
     3. 按符号寻找趋势及唯一拐点，将剩余段划分为 charge / discharge
+    4. 没有拐点说明只测了一个方向，剩余段全部归为这个方向
+       （原版在这种情况下对半分成 charge / discharge，会把一半谱标错，这里不沿用）
+
+    direction 不是 "auto" 时由用户指定：剩余段全部归为该方向（"initial" 表示全部是初始谱）。
+    prev_voltage：只剩一段、看不出趋势时，和它比较来判断方向（前一段或前一个文件最后的电位）。
     """
+    if direction not in DIRECTIONS:
+        raise ValueError(f"direction 必须是 {DIRECTIONS} 之一")
     n = len(voltages)
     if n == 0:
         return []
+    if direction != "auto":
+        k = min(initial_count, n)
+        return ["initial"] * k + [direction] * (n - k)
 
     labels = ["initial"] * min(initial_count, n)
 
@@ -266,10 +280,11 @@ def classify_segments_monotonic(voltages, initial_count: int, eps: float = 1e-6)
             break
 
     if trend == 0:
-        # 差分全为 0，用首尾比较
-        if rest[-1] > rest[0] + eps:
+        # 差分全为 0（或只有一段）：和前一段的电位比较
+        ref = voltages[initial_count - 1] if initial_count > 0 else prev_voltage
+        if ref is not None and rest[0] > ref + eps:
             trend = 1
-        elif rest[-1] < rest[0] - eps:
+        elif ref is not None and rest[0] < ref - eps:
             trend = -1
         else:
             # 完全不变，默认按充电处理
@@ -291,13 +306,8 @@ def classify_segments_monotonic(voltages, initial_count: int, eps: float = 1e-6)
 
     labels_rest = []
     if first_change_idx is None:
-        # 没有拐点：对半分
-        mid = len(rest) // 2
-        for i in range(len(rest)):
-            if i < mid:
-                labels_rest.append("charge" if trend == 1 else "discharge")
-            else:
-                labels_rest.append("discharge" if trend == 1 else "charge")
+        # 没有拐点：只测了一个方向
+        labels_rest = ["charge" if trend == 1 else "discharge"] * len(rest)
     else:
         # 拐点之前（含）为初始趋势，之后为反向
         for i in range(len(rest)):
@@ -323,7 +333,28 @@ class Segment:
     fname: str            # ZIP 内的文件名（不含扩展名），如 "3.8500" 或 "3.8500_1"
 
 
-def collect_segments(input_path, initial_count: int = 2, log_fn=print):
+def _finish_names(segments):
+    """按分组和电位重新排文件名：同组同电位的第二个起加 _1、_2…"""
+    name_count = {}
+    for seg in segments:
+        stem = f"{seg.voltage:.4f}"
+        key = (seg.group, stem)
+        cnt = name_count.get(key, 0)
+        name_count[key] = cnt + 1
+        seg.fname = stem if cnt == 0 else f"{stem}_{cnt}"
+
+
+def one_direction_note(groups):
+    """除初始段外只有一个方向时返回一句说明，否则返回空字符串。"""
+    rest = {g for g in groups if g != "initial"}
+    if len(rest) != 1:
+        return ""
+    n = sum(1 for g in groups if g != "initial")
+    name = {"charge": "充电（charge）", "discharge": "放电（discharge）"}[rest.pop()]
+    return f"除初始段外的 {n} 段只有一个方向，全部归为{name}"
+
+
+def collect_segments(input_path, initial_count: int = 2, log_fn=print, direction: str = "auto", prev_voltage=None):
     """读取数据文件（.xlsx/.xls/.txt/.csv），返回按测量顺序排列的 Segment 列表（没有有效数据段时返回空列表）。"""
     sheets = read_sheets(input_path)
     all_segments = []
@@ -398,18 +429,55 @@ def collect_segments(input_path, initial_count: int = 2, log_fn=print):
 
     # 分类
     voltages = [x[3] for x in all_segments]
-    dirs = classify_segments_monotonic(voltages, initial_count)
+    dirs = classify_segments_monotonic(voltages, initial_count, direction=direction, prev_voltage=prev_voltage)
+    note = one_direction_note(dirs)
+    if note:
+        log_fn(note)
 
-    name_count = {}
-    segments = []
-    for idx, ((sheet, seg_num, data, v_num), subdir) in enumerate(zip(all_segments, dirs), start=1):
-        stem = f"{v_num:.4f}"
-        key = (subdir, stem)
-        cnt = name_count.get(key, 0)
-        name_count[key] = cnt + 1
-        fname = stem if cnt == 0 else f"{stem}_{cnt}"
-        segments.append(Segment(idx, sheet, seg_num, data, v_num, subdir, fname))
+    segments = [Segment(idx, sheet, seg_num, data, v_num, subdir, "")
+                for idx, ((sheet, seg_num, data, v_num), subdir) in enumerate(zip(all_segments, dirs), start=1)]
+    _finish_names(segments)
     return segments
+
+
+# ----------------------------------------------------------------------
+# 分几次测的数据：按顺序合并
+# ----------------------------------------------------------------------
+@dataclass
+class SplitSource:
+    """分几次测时的一份数据。"""
+    path: str                   # 东华：数据文件；辰华：数据文件夹
+    initial_count: int = 0      # 这一份开头有几段是活化 / 开路等初始谱
+    direction: str = "auto"     # 见 DIRECTIONS
+
+
+def collect_sources(sources, is_chi: bool = False, log_fn=print):
+    """
+    按给定的先后顺序读取几份数据，合并成一套 Segment：序号接着往下排，同组同电位的文件名依次加 _1、_2…
+    每份单独分组（初始段数、方向各自设定）。某一份读不出谱时抛 ValueError，不会悄悄漏掉。
+    """
+    merged, prev = [], None
+    for k, src in enumerate(sources, start=1):
+        p = Path(src.path)
+        log_fn(f"—— 第 {k} 份：{p.name} ——")
+        if is_chi:
+            from . import chi_io
+            segs = chi_io.load_chi_eis_folder(p, src.initial_count, log_fn, direction=src.direction,
+                                              prev_voltage=prev)
+        else:
+            segs = collect_segments(p, src.initial_count, log_fn, direction=src.direction, prev_voltage=prev)
+        if not segs:
+            raise ValueError(f"第 {k} 份数据（{p.name}）里没有识别到有效的 EIS 段，没有合并。")
+        c = group_counts(segs)
+        log_fn(f"第 {k} 份共 {len(segs)} 段：initial {c['initial']} / charge {c['charge']} / discharge {c['discharge']}")
+        prev = segs[-1].voltage
+        for seg in segs:
+            seg.sheet = f"{p.name}/{seg.sheet}"          # 汇总表里看得出来自哪一份
+        merged.extend(segs)
+    for i, seg in enumerate(merged, start=1):
+        seg.index = i
+    _finish_names(merged)
+    return merged
 
 
 def group_counts(segments):

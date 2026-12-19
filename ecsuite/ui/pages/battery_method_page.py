@@ -152,6 +152,9 @@ class BatteryMethodPage(Page):
         c2.add(form)
         c2.add(hline())
 
+        self.chk_split = QtWidgets.QCheckBox("充、放电用不同倍率（如低倍率充、高倍率放）")
+        self.chk_split.setToolTip("默认充、放电同一倍率。勾选后充电、放电的倍率分开填。")
+        c2.add(self.chk_split)
         self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(self._build_cycle_panel())
         self.stack.addWidget(self._build_rate_panel())
@@ -191,6 +194,8 @@ class BatteryMethodPage(Page):
         self.body.addWidget(c3, 1)
 
         self._load_state()
+        self._apply_split()
+        self.chk_split.toggled.connect(self._on_split)
         self.grp_prog.buttonToggled.connect(self._on_choice)
         self.grp_first.buttonToggled.connect(self._on_choice)
         for w in self._inputs():
@@ -212,11 +217,13 @@ class BatteryMethodPage(Page):
     def _build_cycle_panel(self):
         w, f = self._panel()
         self.sp_form_rate = _dspin(0.001, 100, 0.1, 3, "C", 0.05)
+        self.sp_form_rate_chg = _dspin(0.001, 100, 0.1, 3, "C", 0.05)
         self.sp_form_n = _ispin(0, 1000, 3, "圈")
         self.sp_cyc_rate = _dspin(0.001, 100, 0.5, 3, "C", 0.1)
+        self.sp_cyc_rate_chg = _dspin(0.001, 100, 0.5, 3, "C", 0.1)
         self.sp_cyc_n = _ispin(1, 65000, 100, "圈")
-        f.addRow("化成", self._pair(self.sp_form_rate, self.sp_form_n))
-        f.addRow("循环", self._pair(self.sp_cyc_rate, self.sp_cyc_n))
+        f.addRow("化成", self._pair(self._both_sides(self.sp_form_rate_chg, self.sp_form_rate), self.sp_form_n))
+        f.addRow("循环", self._pair(self._both_sides(self.sp_cyc_rate_chg, self.sp_cyc_rate), self.sp_cyc_n))
         f.addRow("", muted("化成圈数填 0 就不化成。"))
         return w
 
@@ -224,10 +231,17 @@ class BatteryMethodPage(Page):
         w, f = self._panel()
         self.ed_rates = QtWidgets.QLineEdit("0.1, 0.2, 0.5, 1, 2")
         self.ed_rates.setPlaceholderText("逗号隔开，例如 0.1, 0.2, 0.5, 1, 2")
+        self.ed_rates_chg = QtWidgets.QLineEdit("0.1, 0.2, 0.5, 1, 2")
+        self.ed_rates_chg.setPlaceholderText("和放电倍率一一对应；只填一个数就是固定倍率")
         self.sp_per_rate = _ispin(1, 1000, 5, "圈")
         self.chk_back = QtWidgets.QCheckBox("最后回到第一个倍率再做一遍")
         self.chk_back.setChecked(True)
-        f.addRow("倍率 (C)", self.ed_rates)
+        self.lb_rates_chg = QtWidgets.QLabel("充电倍率 (C)")
+        self.lb_rates = QtWidgets.QLabel("倍率 (C)")
+        f.addRow(self.lb_rates_chg, self.ed_rates_chg)
+        f.addRow(self.lb_rates, self.ed_rates)
+        self.lb_split_rates = muted("充、放电倍率按先后一一对应，个数要一样；某一边只填一个数，表示这一边一直用这个倍率。")
+        f.addRow("", self.lb_split_rates)
         f.addRow("每个倍率", self.sp_per_rate)
         f.addRow("", self.chk_back)
         return w
@@ -249,6 +263,32 @@ class BatteryMethodPage(Page):
         f.addRow("", self.lb_gitt)
         return w
 
+    def _both_sides(self, chg, dchg):
+        """充电、放电两个倍率框并排；没勾选“不同倍率”时只显示一个。"""
+        w = QtWidgets.QWidget()
+        r = QtWidgets.QHBoxLayout(w)
+        r.setContentsMargins(0, 0, 0, 0)
+        r.setSpacing(8)
+        lc, ld = QtWidgets.QLabel("充电"), QtWidgets.QLabel("放电")
+        for x, stretch in ((lc, 0), (chg, 1), (ld, 0), (dchg, 1)):
+            r.addWidget(x, stretch)
+        self._split_only = getattr(self, "_split_only", []) + [lc, chg, ld]
+        return w
+
+    def _apply_split(self):
+        on = self.chk_split.isChecked()
+        for w in self._split_only + [self.lb_rates_chg, self.ed_rates_chg, self.lb_split_rates]:
+            w.setVisible(on)
+        self.lb_rates.setText("放电倍率 (C)" if on else "倍率 (C)")
+
+    def _on_split(self, on):
+        if on:                                  # 从“充放电一样”开始改，免得留着以前的旧数
+            self.sp_form_rate_chg.setValue(self.sp_form_rate.value())
+            self.sp_cyc_rate_chg.setValue(self.sp_cyc_rate.value())
+            self.ed_rates_chg.setText(self.ed_rates.text())
+        self._apply_split()
+        self._invalidate()
+
     @staticmethod
     def _pair(a, b):
         r = QtWidgets.QHBoxLayout()
@@ -263,7 +303,7 @@ class BatteryMethodPage(Page):
                 self.ed_plow, self.ed_phigh, self.sp_rest_start, self.sp_rest, self.sp_form_rate, self.sp_form_n,
                 self.sp_cyc_rate, self.sp_cyc_n, self.ed_rates, self.sp_per_rate, self.chk_back,
                 self.sp_g_form_rate, self.sp_g_form_n, self.sp_pulse_rate, self.sp_pulse, self.sp_relax,
-                self.chk_both]
+                self.chk_both, self.sp_form_rate_chg, self.sp_cyc_rate_chg, self.ed_rates_chg]
 
     # ---------------- 状态
     def program(self) -> str:
@@ -294,6 +334,7 @@ class BatteryMethodPage(Page):
             self.rb_prog["cycle"].setChecked(True)
         prog = self.program()
         self.stack.setCurrentIndex(list(battery.PROGRAMS).index(prog))
+        self.chk_split.setVisible(prog != "gitt")
         self.lb_output.setText("输出：新威 .xml" if not land else "输出：蓝电 .json")
         self.lb_desc.setText(f"{PROGRAM_HINTS[prog]}{FIRST_HINTS[self.first()]}"
                              + ("　蓝电暂不支持生成 GITT 程序。" if land else ""))
@@ -336,14 +377,19 @@ class BatteryMethodPage(Page):
                 return _opt_float(ed.text())
             except ValueError:
                 raise ValueError(f"{what}要填数字：{ed.text()!r}") from None
-        rates = []
-        if self.program() == "rate":
-            for t in self.ed_rates.text().replace("，", ",").split(","):
+        def rate_list(ed):
+            out = []
+            for t in ed.text().replace("，", ",").split(","):
                 if t.strip():
                     try:
-                        rates.append(float(t.strip().rstrip("Cc")))
+                        out.append(float(t.strip().rstrip("Cc")))
                     except ValueError:
                         raise ValueError(f"倍率要填数字：{t.strip()!r}") from None
+            return out
+        split = self.chk_split.isChecked() and self.program() != "gitt"
+        is_rate = self.program() == "rate"
+        rates = rate_list(self.ed_rates) if is_rate else []
+        rates_chg = rate_list(self.ed_rates_chg) if is_rate and split else []
         gitt = self.program() == "gitt"
         return BatteryParams(
             program=self.program(), first=self.first(),
@@ -357,7 +403,9 @@ class BatteryMethodPage(Page):
             cycle_count=self.sp_cyc_n.value(), rates=rates, per_rate=self.sp_per_rate.value(),
             back_to_first=self.chk_back.isChecked(), gitt_form_cycles=self.sp_g_form_n.value(),
             pulse_rate=self.sp_pulse_rate.value(), pulse_s=self.sp_pulse.value() * 60,
-            relax_s=self.sp_relax.value() * 60, gitt_both=self.chk_both.isChecked())
+            relax_s=self.sp_relax.value() * 60, gitt_both=self.chk_both.isChecked(),
+            split_rates=split, form_rate_chg=self.sp_form_rate_chg.value(),
+            cycle_rate_chg=self.sp_cyc_rate_chg.value(), rates_chg=rates_chg)
 
     def _save_state(self):
         if self._loading:
@@ -365,10 +413,11 @@ class BatteryMethodPage(Page):
         st = {"program": self.program(), "first": self.first(), "rates": self.ed_rates.text(),
               "mass": self.ed_mass.text(), "cap": self.ed_cap.text(), "name": self.ed_name.text(),
               "plow": self.ed_plow.text(), "phigh": self.ed_phigh.text(),
-              "back": self.chk_back.isChecked(), "both": self.chk_both.isChecked()}
+              "back": self.chk_back.isChecked(), "both": self.chk_both.isChecked(),
+              "split": self.chk_split.isChecked(), "rates_chg": self.ed_rates_chg.text()}
         for k in ("sp_vlow", "sp_vhigh", "sp_record", "sp_rest_start", "sp_rest", "sp_form_rate", "sp_form_n",
                   "sp_cyc_rate", "sp_cyc_n", "sp_per_rate", "sp_g_form_rate", "sp_g_form_n", "sp_pulse_rate",
-                  "sp_pulse", "sp_relax"):
+                  "sp_pulse", "sp_relax", "sp_form_rate_chg", "sp_cyc_rate_chg"):
             st[k] = getattr(self, k).value()
         self.settings.setValue("bmethod/state", json.dumps(st, ensure_ascii=False))
 
@@ -380,12 +429,13 @@ class BatteryMethodPage(Page):
             st = {}
         self.rb_prog.get(st.get("program"), self.rb_prog["cycle"]).setChecked(True)
         self.rb_first.get(st.get("first"), self.rb_first["discharge"]).setChecked(True)
-        for k, ed in (("rates", self.ed_rates), ("mass", self.ed_mass), ("cap", self.ed_cap),
+        for k, ed in (("rates", self.ed_rates), ("rates_chg", self.ed_rates_chg), ("mass", self.ed_mass), ("cap", self.ed_cap),
                       ("name", self.ed_name), ("plow", self.ed_plow), ("phigh", self.ed_phigh)):
             if k in st:
                 ed.setText(str(st[k]))
         self.chk_back.setChecked(bool(st.get("back", True)))
         self.chk_both.setChecked(bool(st.get("both", True)))
+        self.chk_split.setChecked(bool(st.get("split", False)))
         for k, v in st.items():
             if k.startswith("sp_") and hasattr(self, k):
                 getattr(self, k).setValue(v)
