@@ -57,6 +57,11 @@ FIT_ORIGIN_README_TEXT = """用 Origin 打开 EIS 等效电路拟合结果（需
 """
 
 _ALIAS_ORDER = ("Rs", "Rsei", "R_HF", "R_MF", "Rct")
+_WEIGHT_LABELS = {
+    "modulus": "模值加权（modulus）",
+    "proportional": "比例加权（proportional）",
+    "unit": "不加权（unit）",
+}
 _SAFE_NAME_RE = re.compile(r'[\\/:*?"<>|\s]+')
 # 中文字体：画完图后直接给每个文字对象指定（见 apply_cjk_font），不改全局 rcParams["font.sans-serif"]。
 # 导出在后台线程里画图，界面同时也在画；临时改全局设置会互相覆盖，中文可能变成方框。
@@ -93,6 +98,8 @@ def _read_setting(settings: Optional[Any], key: str, default: Any = None) -> Any
 
 def _aliases_for_result(res: FitResult) -> dict[str, str]:
     """返回该拟合结果的 {参数名 -> 别名} 映射，例如 {'R1': 'Rs', 'R2': 'Rct'}。"""
+    if res.aliases:
+        return dict(res.aliases)
     if res.template_key and res.template_key in TEMPLATES:
         return dict(TEMPLATES[res.template_key].aliases)
     for tmpl in TEMPLATES.values():
@@ -268,29 +275,101 @@ def _build_curves_sheet(
     return pd.DataFrame(cols)
 
 
+def _format_weight_label(weighting: str) -> str:
+    return _WEIGHT_LABELS.get(weighting, str(weighting))
+
+
+def _format_circuit_label(res: FitResult, settings: Optional[Any]) -> str:
+    if res.template_key and res.template_key in TEMPLATES:
+        tmpl = TEMPLATES[res.template_key]
+        if tmpl.cdc:
+            return tmpl.label
+    if res.circuit is not None:
+        return res.circuit.normalized_cdc
+    return str(_read_setting(settings, "circuit_label", "") or "")
+
+
+def _format_frange_label(f_range: Optional[tuple[Optional[float], Optional[float]]]) -> str:
+    if f_range is None or (f_range[0] is None and f_range[1] is None):
+        return "全部"
+    lo = "无下限" if f_range[0] is None else f"{f_range[0]:g} Hz"
+    hi = "无上限" if f_range[1] is None else f"{f_range[1]:g} Hz"
+    return f"{lo} ~ {hi}"
+
+
+def _format_excl_label(excl: Optional[bool]) -> str:
+    if excl is None:
+        return "自动（无电感时排除 Z''>0，有电感时保留）"
+    return "是（排除高频感抗点）" if excl else "否（保留全部点）"
+
+
+def _format_index_ranges(indices: Sequence[int]) -> str:
+    """把序号列表排序去重后合并成连续范围（例如 1–7、9、11–12）。"""
+    nums = sorted(dict.fromkeys(int(i) for i in indices))
+    if not nums:
+        return ""
+    parts: list[str] = []
+    start = prev = nums[0]
+    for n in nums[1:]:
+        if n == prev + 1:
+            prev = n
+        else:
+            parts.append(f"{start}" if start == prev else f"{start}–{prev}")
+            start = prev = n
+    parts.append(f"{start}" if start == prev else f"{start}–{prev}")
+    return "、".join(parts)
+
+
+def _format_setting_by_index(values: Sequence[str], indices: Sequence[int]) -> str:
+    """取值全部相同时只写这一个值；不同时列出各取值及对应的谱序号范围。"""
+    if not values:
+        return ""
+    groups: dict[str, list[int]] = {}
+    for val, idx in zip(values, indices):
+        groups.setdefault(val, []).append(idx)
+    if len(groups) == 1:
+        return next(iter(groups))
+    return "；".join(f"{val}（第 {_format_index_ranges(idxs)} 条）" for val, idxs in groups.items())
+
+
 def _build_settings_sheet(
     results: Sequence[FitResult],
     settings: Optional[Any],
+    file_specs: Optional[list[tuple[int, str, str]]] = None,
 ) -> pd.DataFrame:
-    """构造 Excel “设置”工作表。"""
-    circuits = list(dict.fromkeys(r.circuit.normalized_cdc for r in results))
-    circuit_str = _read_setting(settings, "circuit_label", "") or (
-        circuits[0] if len(circuits) == 1 else " / ".join(circuits)
-    )
-    weighting = _read_setting(settings, "weighting", results[0].weighting if results else "modulus")
-    f_range = _read_setting(settings, "f_range", None)
-    if f_range is None or (f_range[0] is None and f_range[1] is None):
-        f_range_str = "全部"
+    """构造 Excel “设置”工作表（电路、权重、频率范围、排除感抗点按每条谱实际拟合设置写入）。"""
+    if file_specs is not None and len(file_specs) == len(results):
+        indices = [fs[0] for fs in file_specs]
     else:
-        lo = "无下限" if f_range[0] is None else f"{f_range[0]:g} Hz"
-        hi = "无上限" if f_range[1] is None else f"{f_range[1]:g} Hz"
-        f_range_str = f"{lo} ~ {hi}"
+        indices = list(range(1, len(results) + 1))
 
-    excl = _read_setting(settings, "exclude_inductive", None)
-    if excl is None:
-        excl_str = "自动（无电感时排除 Z''>0，有电感时保留）"
+    fallback_weight = str(_read_setting(settings, "weighting", results[0].weighting if results else "modulus"))
+    fallback_fr = _read_setting(settings, "f_range", None)
+    fallback_excl = _read_setting(settings, "exclude_inductive", None)
+
+    if results:
+        circuit_vals = [_format_circuit_label(r, settings) for r in results]
+        weight_vals = [_format_weight_label(r.weighting if r.weighting else fallback_weight) for r in results]
+        # 新拟合结果总会写入 exclude_inductive；仅当 f_range 和 exclude_inductive 同时为 None 时视作旧结果退回用界面设置
+        fr_vals = [
+            _format_frange_label(
+                fallback_fr if (r.f_range is None and r.exclude_inductive is None) else r.f_range
+            )
+            for r in results
+        ]
+        excl_vals = [
+            _format_excl_label(fallback_excl if r.exclude_inductive is None else r.exclude_inductive)
+            for r in results
+        ]
+        circuit_str = _format_setting_by_index(circuit_vals, indices)
+        weighting_str = _format_setting_by_index(weight_vals, indices)
+        f_range_str = _format_setting_by_index(fr_vals, indices)
+        excl_str = _format_setting_by_index(excl_vals, indices)
     else:
-        excl_str = "是（排除高频感抗点）" if excl else "否（保留全部点）"
+        circuit_str = str(_read_setting(settings, "circuit_label", "") or "")
+        weighting_str = _format_weight_label(fallback_weight)
+        f_range_str = _format_frange_label(fallback_fr)
+        excl_str = _format_excl_label(fallback_excl)
 
     zim_sign = _read_setting(settings, "zim_sign", "auto")
     n_ok = sum(1 for r in results if r.status == "成功")
@@ -299,17 +378,21 @@ def _build_settings_sheet(
 
     rows = [
         ("电路", circuit_str),
-        ("权重", weighting),
+        ("权重", weighting_str),
         ("频率范围", f_range_str),
         ("排除高频感抗点", excl_str),
         ("虚部符号", zim_sign),
+    ]
+    if any(k.startswith("C_eff") for r in results for k in r.derived):
+        rows.append(("有效电容公式", "Hsu–Mansfeld：C_eff = (T·R^(1−P))^(1/P)，R 为与 CPE 并联的电阻"))
+    rows.extend([
         ("程序版本", f"ECSuite {ECSUITE_VERSION}"),
         ("导出时间", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         ("谱图总数", len(results)),
         ("成功", n_ok),
         ("警告", n_warn),
         ("失败", n_fail),
-    ]
+    ])
     return pd.DataFrame(rows, columns=["项目", "值"])
 
 
@@ -611,7 +694,7 @@ def export_results(
     file_specs = _build_file_specs(spectra_used)
     param_df, param_cols, param_rows = _build_param_table(spectra_used, results_used, file_specs)
     curves_df = _build_curves_sheet(spectra_used, results_used, file_specs)
-    settings_df = _build_settings_sheet(results_used, settings)
+    settings_df = _build_settings_sheet(results_used, settings, file_specs=file_specs)
     trend = _extract_trend_data(spectra_used, results_used, file_specs)
 
     with tempfile.TemporaryDirectory(prefix="ecsuite_eisfit_") as tmp_dir:

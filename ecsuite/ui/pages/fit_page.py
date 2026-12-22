@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -24,7 +25,7 @@ from ...core.eisfit.batch import FitSettings, run_batch
 from ...core.eisfit.circuit import CDCParseError, Circuit, Spectrum, TEMPLATES, parse_cdc
 from ...core.eisfit.data import load_spectra
 from ...core.eisfit.export import export_results
-from ...core.eisfit.fit import FitResult, _build_mask, fit_spectrum
+from ...core.eisfit.fit import AUTO_CANDIDATES, AUTO_W_FALLBACK, FitResult, _build_mask, fit_spectrum
 from ...core.eisfit.guess import ArcSplit, detect_arcs, initial_guess
 from .. import theme
 from ..fit_plot import SpectrumPlotCanvas, TrendPlotCanvas
@@ -54,9 +55,40 @@ WEIGHT_CHOICES = [
     ("比例加权", "proportional"),
     ("不加权", "unit"),
 ]
+_AUTO_RESULT_KEYS = frozenset(AUTO_CANDIDATES) | frozenset(AUTO_W_FALLBACK.values())
 _ALIAS_ORDER = ("Rs", "Rsei", "R_HF", "R_MF", "Rct")
 _DATA_EXTS = (".txt", ".csv", ".xlsx", ".xls")
 _MAX_RECENT_CUSTOM = 10
+
+
+def _normalize_f_range(
+    f_range: Optional[tuple[Optional[float], Optional[float]]],
+) -> Optional[tuple[Optional[float], Optional[float]]]:
+    if f_range is None:
+        return None
+    lo, hi = f_range
+    lo_f = float(lo) if lo is not None else None
+    hi_f = float(hi) if hi is not None else None
+    if lo_f is None and hi_f is None:
+        return None
+    return (lo_f, hi_f)
+
+
+def _same_f_range(
+    a: Optional[tuple[Optional[float], Optional[float]]],
+    b: Optional[tuple[Optional[float], Optional[float]]],
+) -> bool:
+    na = _normalize_f_range(a)
+    nb = _normalize_f_range(b)
+    if na is None or nb is None:
+        return na is nb
+    for x, y in zip(na, nb):
+        if x is None or y is None:
+            if x is not y:
+                return False
+        elif not math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12):
+            return False
+    return True
 
 
 def _fmt_val(v: float) -> str:
@@ -95,6 +127,7 @@ class FitPage(Page):
         self._recent_custom: list[str] = []
         self._syncing_ui: bool = False
         self._last_has_inductor: Optional[bool] = None
+        self._export_mismatches: int = 0
 
         self.setAcceptDrops(True)
 
@@ -544,6 +577,10 @@ class FitPage(Page):
         if not loaded:
             return 0
 
+        if len(paths) > 1:
+            for i, sp in enumerate(loaded, start=1):
+                sp.index = i
+
         if not append:
             self.spectra = loaded
             self.results = [None] * len(loaded)
@@ -559,12 +596,17 @@ class FitPage(Page):
                 self._source_name = Path(paths[0]).parent.name or "EIS"
             self.link_banner.hide()
         else:
+            max_idx = max(
+                (s.index if s.index > 0 else i for i, s in enumerate(self.spectra, start=1)),
+                default=0,
+            )
+            if max_idx > 0:
+                for i, sp in enumerate(loaded, start=1):
+                    sp.index = max_idx + i
             start_idx = len(self.spectra)
             self.spectra.extend(loaded)
             self.results.extend([None] * len(loaded))
             self._last_import_sources.extend(str(p) for p in paths)
-            for i in range(start_idx, len(self.spectra)):
-                self.spectra[i].index = i + 1
 
         self.banner.hide()
         self._refresh_spectra_table()
@@ -722,7 +764,7 @@ class FitPage(Page):
         if key == "auto":
             if 0 <= pos < len(self.results) and self.results[pos] is not None:
                 res = self.results[pos]
-                if res.template_key in ("single_wo", "double_wo"):
+                if res.template_key in ("single_wo", "double_wo", "randles_w", "double_w"):
                     return res.circuit
             ov = self.overrides.get(pos, {})
             if "splits" in ov:
@@ -942,8 +984,11 @@ class FitPage(Page):
         circ = self._resolve_preview_circuit(pos)
         if splits is None:
             splits, _ = self._current_splits_for(pos, circ)
-        fr = self._safe_f_range()
-        mask = _build_mask(spec.freq, spec.z, fr, self.sw_excl_ind.isChecked())
+        if res is not None and res.mask is not None and res.mask.size == spec.freq.size:
+            mask = np.asarray(res.mask, dtype=bool)
+        else:
+            fr = self._safe_f_range()
+            mask = _build_mask(spec.freq, spec.z, fr, self.sw_excl_ind.isChecked())
         self.spec_plot.set_data(spec, result=res, mask=mask, splits=splits)
 
     # ================================================================== 分界点控制
@@ -1043,6 +1088,8 @@ class FitPage(Page):
 
     # ================================================================== 参数表操作
     def _aliases_for_circuit(self, circ: Circuit, res: Optional[FitResult]) -> dict[str, str]:
+        if res is not None and res.aliases:
+            return dict(res.aliases)
         if res is not None and res.template_key in TEMPLATES:
             return dict(TEMPLATES[res.template_key].aliases)
         key = self._current_template_key()
@@ -1221,8 +1268,14 @@ class FitPage(Page):
         is_auto = self._current_template_key() == "auto"
 
         if is_auto:
-            if res is not None and res.template_key in ("single_wo", "double_wo"):
-                arc_txt = "双弧" if res.template_key == "double_wo" else "单弧"
+            if res is not None and res.template_key in ("single_wo", "double_wo", "randles_w", "double_w"):
+                arc_labels = {
+                    "single_wo": "单弧",
+                    "double_wo": "双弧",
+                    "randles_w": "单弧 + Warburg",
+                    "double_w": "双弧 + Warburg",
+                }
+                arc_txt = arc_labels[res.template_key]
                 self.lb_auto_choice.setText(f"自动识别：已选用{arc_txt} {res.circuit.normalized_cdc}")
                 self.lb_auto_choice.setStyleSheet(f"color: {c['accent']}; font-weight: 600; font-size: 9pt;")
                 self.lb_cdc.setText(f"自动识别：已选用{arc_txt} {res.circuit.normalized_cdc}")
@@ -1460,6 +1513,12 @@ class FitPage(Page):
             return Msg.warn(self, str(exc))
 
         self._save_settings()
+        # 启动新一轮批量前先清掉旧结果，避免中途停止或出错时留下上一轮的结果
+        self.results = [None] * len(self.spectra)
+        self._refresh_spectra_table()
+        self._refresh_current_view()
+        self._rebuild_trend_controls()
+
         spectra_snap = list(self.spectra)
         ov_snap = {k: {ok: (dict(ov) if isinstance(ov, dict) else list(ov)) for ok, ov in v.items()}
                    for k, v in self.overrides.items()}
@@ -1501,11 +1560,58 @@ class FitPage(Page):
         self._refresh_current_view()
         self._rebuild_trend_controls()
 
-        prefix = "已中途停止。" if n_done < n_total else ""
-        msg = f"{prefix}完成 {n_done}/{n_total} 条（成功 {n_ok} / 警告 {n_warn} / 失败 {n_fail}）"
-        self.status.emit("EIS 拟合：" + msg)
-        self.notify.emit("EIS 批量拟合完成", msg, n_fail == 0)
-        self.banner.show_message(f"<b>批量拟合完成</b>：{msg}。", "success" if n_fail == 0 else "warn")
+        if n_done < n_total:
+            n_left = n_total - n_done
+            msg = f"已中途停止。完成 {n_done}/{n_total} 条（成功 {n_ok} / 警告 {n_warn} / 失败 {n_fail}），其余 {n_left} 条没有拟合"
+            self.status.emit("EIS 拟合：" + msg)
+            self.notify.emit("EIS 批量拟合已停止", msg, False)
+            self.banner.show_message(f"<b>批量拟合已停止</b>：{msg}。", "warn")
+        else:
+            msg = f"完成 {n_done}/{n_total} 条（成功 {n_ok} / 警告 {n_warn} / 失败 {n_fail}）"
+            self.status.emit("EIS 拟合：" + msg)
+            self.notify.emit("EIS 批量拟合完成", msg, n_fail == 0)
+            self.banner.show_message(f"<b>批量拟合完成</b>：{msg}。", "success" if n_fail == 0 else "warn")
+
+    def _result_matches_current_settings(self, res: FitResult) -> bool:
+        """判断单条拟合结果的电路模板、权重、频率范围和排除感抗点是否与当前界面一致。"""
+        cur_key = self._current_template_key()
+        if cur_key == "auto":
+            if res.template_key not in _AUTO_RESULT_KEYS:
+                return False
+        elif cur_key == "custom":
+            txt = self.cb_custom_cdc.currentText().strip()
+            try:
+                cur_cdc = parse_cdc(txt).normalized_cdc
+            except CDCParseError:
+                return False
+            if res.circuit.normalized_cdc != cur_cdc:
+                return False
+        else:
+            tmpl = TEMPLATES.get(cur_key)
+            if res.template_key != cur_key and not (
+                not res.template_key and tmpl is not None and tmpl.cdc == res.circuit.normalized_cdc
+            ):
+                return False
+
+        cur_weighting = str(self.cb_weight.currentData() or "modulus")
+        if res.weighting != cur_weighting:
+            return False
+
+        cur_fr = self._safe_f_range()
+        if res.f_range is not None or res.exclude_inductive is not None:
+            if not _same_f_range(res.f_range, cur_fr):
+                return False
+
+        if res.exclude_inductive is not None:
+            if bool(res.exclude_inductive) != self.sw_excl_ind.isChecked():
+                return False
+
+        return True
+
+    def count_setting_mismatches(self, results: Optional[Sequence[Optional[FitResult]]] = None) -> int:
+        """统计有多少条结果是用和当前界面不同的设置拟合的。"""
+        items = self.results if results is None else results
+        return sum(1 for r in items if r is not None and not self._result_matches_current_settings(r))
 
     def export_zip(self, out_path: Optional[Union[str, Path]] = None) -> None:
         """导出已完成拟合的结果为 ZIP（含参数汇总、曲线、图与可选 Origin 脚本）。"""
@@ -1549,6 +1655,7 @@ class FitPage(Page):
         want_origin = self.sw_origin.isChecked()
         spectra_out = [sp for sp, _ in pairs]
         results_out = [r for _, r in pairs]
+        self._export_mismatches = self.count_setting_mismatches(results_out)
         src_name = self._source_name
 
         def job(log, progress, should_stop):
@@ -1569,11 +1676,21 @@ class FitPage(Page):
         self.last_zip = zip_path
         self.pbar.setRange(0, 1)
         self.pbar.setValue(1)
+        n_mismatch = self._export_mismatches
+        extra = (
+            f"有 {n_mismatch} 条结果是用和当前界面不同的设置拟合的，“设置”表按拟合时实际用的设置写。"
+            if n_mismatch > 0
+            else ""
+        )
         self.status.emit(f"EIS 拟合：已导出 {os.path.basename(zip_path)}")
-        self.notify.emit("EIS 拟合导出完成", f"结果已保存到 {os.path.basename(zip_path)}", True)
+        self.notify.emit(
+            "EIS 拟合导出完成",
+            f"结果已保存到 {os.path.basename(zip_path)}" + (f"（{extra}）" if extra else ""),
+            True,
+        )
         self.banner.show_message(
-            f"<b>导出完成</b>：结果已保存到 {zip_path}",
-            "success",
+            f"<b>导出完成</b>：结果已保存到 {zip_path}" + (f"<br>{extra}" if extra else ""),
+            "success" if n_mismatch == 0 else "warn",
             [("打开所在文件夹", lambda: reveal_in_explorer(zip_path))],
         )
 

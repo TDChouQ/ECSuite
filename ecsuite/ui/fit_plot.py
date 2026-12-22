@@ -404,7 +404,9 @@ class TrendPlotCanvas(FigureCanvasQTAgg):
     @staticmethod
     def _param_value(res: FitResult, key: str) -> Optional[float]:
         """按别名（Rs/Rsei/Rct…）或原始参数名/派生量名取值。"""
-        if res.template_key in TEMPLATES:
+        if res.aliases:
+            amap = res.aliases
+        elif res.template_key in TEMPLATES:
             amap = TEMPLATES[res.template_key].aliases
         else:
             amap = {}

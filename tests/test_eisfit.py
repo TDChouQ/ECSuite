@@ -675,7 +675,7 @@ class TestFixedParamsWeightingAndDiagnostics:
         assert np.all((spec.freq[res_range.mask] >= 1.0) & (spec.freq[res_range.mask] <= 1e4))
 
     def test_derived_quantities_and_warnings_and_failure(self):
-        # 验证派生量公式（Brug C_eff 与特征频率 f_c）
+        # 验证派生量公式（Hsu–Mansfeld C_eff 与特征频率 f_c）
         true_p = {"R1": 5.0, "CPE1-T": 2e-5, "CPE1-P": 0.85, "R2": 50.0}
         spec, circ = make_noisy_spectrum("drv", "R(QR)", true_p, np.logspace(5, -1, 61), noise_rel=0.0)
         res = fit_spectrum(spec, circ)
@@ -752,3 +752,207 @@ def test_auto_picks_double_for_overlapping_arcs_and_notes_do_not_warn():
     # 给了一个手动分界时，自动识别直接按单弧拟合
     res1 = fit_spectrum(spec, "auto", splits=[40])
     assert res1.template_key == "single_wo"
+
+
+def _arc_reorder_truth():
+    def cpe_t(r: float, fc: float, p: float) -> float:
+        return ((1.0 / (2.0 * math.pi * fc)) ** p) / r
+
+    return {
+        "R1": 3.0,
+        "R2": 20.0,
+        "CPE1-P": 0.9,
+        "CPE1-T": cpe_t(20.0, 2000.0, 0.9),
+        "R3": 60.0,
+        "CPE2-P": 0.8,
+        "CPE2-T": cpe_t(60.0, 20.0, 0.8),
+        "Wo1-R": 40.0,
+        "Wo1-T": 20.0,
+        "Wo1-P": 0.5,
+    }
+
+
+@pytest.mark.parametrize("seed", [1, 3, 19, 32, 34])
+def test_double_arc_reordered_by_characteristic_frequency(seed: int):
+    """修改前这些种子在 2% 噪声下会把两个弧对调（f_c1 < f_c2，状态仍为成功）。"""
+    truth = _arc_reorder_truth()
+    freq = np.logspace(5, -2, 71)
+    spec, circ = make_noisy_spectrum(f"swap_{seed}", "R(QR)(Q(RWo))", truth, freq, noise_rel=0.02, seed=seed)
+    res = fit_spectrum(spec, circ)
+    assert res.status != "失败"
+    assert res.derived["f_c1"] > res.derived["f_c2"]
+    assert abs(res.params["R2"] - 20.0) / 20.0 <= 0.20
+    assert abs(res.params["R3"] - 60.0) / 60.0 <= 0.20
+    assert any("按特征频率" in n for n in res.notes)
+
+
+def test_double_arc_already_ordered_unchanged():
+    """本来就按高频到低频排好的双弧谱，不触发重排提示或顺序警告。"""
+    truth = _arc_reorder_truth()
+    freq = np.logspace(5, -2, 71)
+    spec, circ = make_noisy_spectrum("ordered", "R(QR)(Q(RWo))", truth, freq, noise_rel=0.005, seed=105)
+    res = fit_spectrum(spec, circ)
+    assert res.status != "失败"
+    assert res.derived["f_c1"] > res.derived["f_c2"]
+    assert not any("按特征频率" in n for n in res.notes)
+    assert not any("特征频率顺序相反" in w for w in res.warnings)
+
+
+def test_double_arc_order_note_and_aliases_when_fixed():
+    """把第 1 个弧的参数固定在低频值时无法重排，应保留原解、按频率分配别名并只作提示。"""
+    truth = _arc_reorder_truth()
+    freq = np.logspace(5, -2, 71)
+    spec, circ = make_noisy_spectrum("fixed_swap", "R(QR)(Q(RWo))", truth, freq, noise_rel=0.005, seed=105)
+    fixed = {"R2": truth["R3"], "CPE1-T": truth["CPE2-T"]}
+    res = fit_spectrum(spec, circ, fixed=fixed)
+    assert res.derived["f_c1"] < res.derived["f_c2"]
+    assert res.aliases == {"R1": "Rs", "R2": "Rct", "R3": "Rsei"}
+    assert not any("顺序相反" in w for w in res.warnings)
+    assert any("Rsei = R3" in n and "Rct = R2" in n for n in res.notes)
+
+
+def test_aliases_by_frequency_double_single_custom_and_triple():
+    from ecsuite.core.eisfit.fit import _resolve_aliases_by_frequency
+
+    truth = _arc_reorder_truth()
+    freq = np.logspace(5, -2, 71)
+
+    # 顺序正常的双弧
+    spec_d, circ_d = make_noisy_spectrum("alias_double", "R(QR)(Q(RWo))", truth, freq, noise_rel=0.005, seed=105)
+    res_d = fit_spectrum(spec_d, circ_d)
+    assert res_d.aliases == {"R1": "Rs", "R2": "Rsei", "R3": "Rct"}
+
+    # 单弧模板
+    spec_s, _ = make_noisy_spectrum(
+        "alias_single", "R(QR)", {"R1": 5.0, "CPE1-T": 2e-5, "CPE1-P": 0.85, "R2": 50.0},
+        np.logspace(5, -1, 61), noise_rel=0.0,
+    )
+    res_s = fit_spectrum(spec_s, "single_arc")
+    assert res_s.aliases == {"R1": "Rs", "R2": "Rct"}
+
+    # 自定义电路无别名
+    spec_c, _ = make_noisy_spectrum(
+        "alias_custom", "R(CR)", {"R1": 5.0, "C1": 1e-5, "R2": 50.0},
+        np.logspace(5, -1, 51), noise_rel=0.0,
+    )
+    res_c = fit_spectrum(spec_c, "R(CR)")
+    assert res_c.aliases == {}
+
+    # 三弧模板按特征频率分配 R_HF / R_MF / Rct（构造反序参数直接验证内部函数）
+    circ_t = parse_cdc(TEMPLATES["triple_w"].cdc)
+    p_triple = {
+        "R1": 3.0,
+        "R2": 50.0, "CPE1-T": ((1.0 / (2.0 * math.pi * 10.0)) ** 0.85) / 50.0, "CPE1-P": 0.85,     # 最低频 10 Hz
+        "R3": 20.0, "CPE2-T": ((1.0 / (2.0 * math.pi * 5000.0)) ** 0.9) / 20.0, "CPE2-P": 0.9,    # 最高频 5000 Hz
+        "R4": 35.0, "CPE3-T": ((1.0 / (2.0 * math.pi * 200.0)) ** 0.85) / 35.0, "CPE3-P": 0.85,   # 中频 200 Hz
+        "W1-σ": 10.0,
+    }
+    aliases_t = _resolve_aliases_by_frequency(circ_t, "triple_w", p_triple)
+    assert aliases_t == {"R1": "Rs", "R2": "Rct", "R3": "R_HF", "R4": "R_MF"}
+
+
+def _single_wo_truth(wo_t: float) -> dict[str, float]:
+    cpe_t = ((1.0 / (2.0 * math.pi * 100.0)) ** 0.85) / 50.0
+    return {
+        "R1": 3.0,
+        "CPE1-T": cpe_t,
+        "CPE1-P": 0.85,
+        "R2": 50.0,
+        "Wo1-R": 40.0,
+        "Wo1-T": wo_t,
+        "Wo1-P": 0.5,
+    }
+
+
+@pytest.mark.parametrize("seed", [11, 22, 33])
+def test_unresolved_diffusion_warns_and_auto_switches_to_w(seed: int):
+    truth = _single_wo_truth(wo_t=200.0)
+    freq = np.logspace(5, 0, 51)
+    spec, _ = make_noisy_spectrum(f"wo_unres_{seed}", "R(Q(RWo))", truth, freq, noise_rel=0.005, seed=seed)
+
+    res_wo = fit_spectrum(spec, "single_wo")
+    assert res_wo.diffusion_unresolved == ["Wo1"]
+    assert res_wo.status == "警告"
+    assert abs(res_wo.params["R2"] - 50.0) / 50.0 <= 0.05
+    assert any("定不出来" in w for w in res_wo.warnings)
+
+    res_auto = fit_spectrum(spec, "auto")
+    assert res_auto.template_key == "randles_w"
+    assert abs(res_auto.params["W1-σ"] - 2.0) / 2.0 <= 0.15
+    assert abs(res_auto.params["R2"] - 50.0) / 50.0 <= 0.05
+
+
+def test_resolved_diffusion_keeps_single_wo():
+    truth = _single_wo_truth(wo_t=20.0)
+    freq = np.logspace(5, -2, 71)
+    spec, _ = make_noisy_spectrum("wo_res", "R(Q(RWo))", truth, freq, noise_rel=0.005, seed=44)
+
+    res_wo = fit_spectrum(spec, "single_wo")
+    assert res_wo.diffusion_unresolved == []
+
+    res_auto = fit_spectrum(spec, "auto")
+    assert res_auto.template_key == "single_wo"
+
+
+def test_svd_dropped_direction_gives_nan_stderr():
+    from ecsuite.core.eisfit.fit import _compute_statistics_and_covariance
+
+    circ = parse_cdc("R(QR)")
+    p_full = circ.params_to_array({"R1": 5.0, "CPE1-T": 1e-5, "CPE1-P": 0.85, "R2": 50.0})
+    free_idx = np.arange(circ.n_params, dtype=int)
+    free_is_log = np.asarray(circ.is_log_param, dtype=bool)
+    res_vec = np.full(20, 0.01, dtype=float)
+
+    rng = np.random.default_rng(123)
+    jac = rng.normal(0.0, 1.0, size=(20, circ.n_params))
+    jac[:, 2] = 0.0  # 第 3 个参数（CPE1-P）方向完全奇异
+    _, _, _, _, stderr, stderr_pct, _, _ = _compute_statistics_and_covariance(
+        circ, p_full, free_idx, free_is_log, res_vec, jac
+    )
+    assert math.isnan(stderr["CPE1-P"])
+    assert math.isnan(stderr_pct["CPE1-P"])
+    assert math.isfinite(stderr["R1"])
+    assert math.isfinite(stderr["R2"])
+
+
+def test_inductance_hint_detection():
+    base = _arc_reorder_truth()
+    freq = np.logspace(5, -2, 71)
+
+    truth_l = dict(base, L1=0.5e-6)
+    spec_l, _ = make_noisy_spectrum("with_ind", "LR(QR)(Q(RWo))", truth_l, freq, noise_rel=0.005, seed=501)
+    res_no_l = fit_spectrum(spec_l, "double_wo")
+    assert res_no_l.inductance_hint is not None
+    assert abs(res_no_l.inductance_hint - 0.5e-6) / 0.5e-6 <= 0.30
+    assert res_no_l.status == "警告"
+    assert any("电感" in w for w in res_no_l.warnings)
+
+    res_with_l = fit_spectrum(spec_l, "double_wo_l")
+    assert res_with_l.inductance_hint is None
+    assert not any("电感" in w for w in res_with_l.warnings)
+
+    spec_plain, _ = make_noisy_spectrum("no_ind", "R(QR)(Q(RWo))", base, freq, noise_rel=0.005, seed=502)
+    res_plain = fit_spectrum(spec_plain, "double_wo")
+    assert res_plain.inductance_hint is None
+    assert not any("电感" in w for w in res_plain.warnings)
+
+
+def test_stage2_non_convergence_warns(monkeypatch):
+    import ecsuite.core.eisfit.fit as fit_mod
+
+    orig_ls = fit_mod.least_squares
+
+    def wrapped_ls(*args, **kwargs):
+        opt = orig_ls(*args, **kwargs)
+        if kwargs.get("max_nfev") == 2500:
+            opt.status = 0
+        return opt
+
+    monkeypatch.setattr(fit_mod, "least_squares", wrapped_ls)
+    spec, circ = make_noisy_spectrum(
+        "nonconv", "R(QR)", {"R1": 5.0, "CPE1-T": 2e-5, "CPE1-P": 0.85, "R2": 50.0},
+        np.logspace(5, -1, 61), noise_rel=0.005, seed=601,
+    )
+    res = fit_spectrum(spec, circ)
+    assert res.status == "警告"
+    assert any("迭代上限" in w for w in res.warnings)

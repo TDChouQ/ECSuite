@@ -348,7 +348,15 @@ class TestExportAndOriginFitScript:
         df_curves = pd.read_excel(xl, sheet_name="拟合曲线")
         assert df_curves.shape == (65, 4 * 5)
         df_set = pd.read_excel(xl, sheet_name="设置")
-        assert set(["电路", "权重", "频率范围", "排除高频感抗点", "虚部符号", "程序版本", "导出时间"]).issubset(set(df_set["项目"]))
+        assert set(["电路", "权重", "频率范围", "排除高频感抗点", "虚部符号", "有效电容公式", "程序版本", "导出时间"]).issubset(set(df_set["项目"]))
+        ceff_row = df_set.loc[df_set["项目"] == "有效电容公式", "值"].iloc[0]
+        assert "Hsu–Mansfeld" in ceff_row
+        # 无 C_eff 派生量的电路（如 R(CR)）不写入“有效电容公式”
+        from ecsuite.core.eisfit.export import _build_settings_sheet
+        spec_rc = Spectrum(name="rc", freq=np.logspace(5, -1, 41), z=parse_cdc("R(CR)").impedance(np.logspace(5, -1, 41), {"R1": 5.0, "C1": 1e-5, "R2": 50.0}))
+        res_rc = fit_spectrum(spec_rc, "R(CR)")
+        df_set_rc = _build_settings_sheet([res_rc], None)
+        assert "有效电容公式" not in set(df_set_rc["项目"])
 
         # 参数汇总.txt 为 UTF-8 带 BOM、Tab 分隔
         txt_raw = files[f"{root}/参数汇总.txt"]
@@ -409,6 +417,44 @@ class TestExportAndOriginFitScript:
         assert "single_EIS拟合/figures/001_single_sample_fit.png" in names
         assert not any("/trend/" in n for n in names)
 
+    def test_export_aliases_follow_characteristic_frequency(self, tmp_path):
+        """固定参数导致弧反序的结果与正常结果一起导出时，Rsei/Rct 列含义仍一致。"""
+        freq = np.logspace(5, -2, 71)
+        truth = {
+            "R1": 3.0,
+            "R2": 20.0, "CPE1-P": 0.9, "CPE1-T": ((1.0 / (2.0 * np.pi * 2000.0)) ** 0.9) / 20.0,
+            "R3": 60.0, "CPE2-P": 0.8, "CPE2-T": ((1.0 / (2.0 * np.pi * 20.0)) ** 0.8) / 60.0,
+            "Wo1-R": 40.0, "Wo1-T": 20.0, "Wo1-P": 0.5,
+        }
+        circ = parse_cdc("R(QR)(Q(RWo))")
+        z_clean = circ.impedance(freq, truth)
+        rng = np.random.default_rng(105)
+        sigma = 0.005 * np.abs(z_clean)
+        z_noisy = z_clean + rng.normal(0.0, sigma) + 1j * rng.normal(0.0, sigma)
+        spec_ok = Spectrum(name="s_ok", freq=freq, z=z_noisy, index=1, group="charge", voltage=3.5)
+        spec_rev = Spectrum(name="s_rev", freq=freq, z=z_noisy, index=2, group="charge", voltage=3.6)
+
+        res_ok = fit_spectrum(spec_ok, "double_wo")
+        res_rev = fit_spectrum(spec_rev, "double_wo", fixed={"R2": truth["R3"], "CPE1-T": truth["CPE2-T"]})
+        assert res_ok.derived["f_c1"] > res_ok.derived["f_c2"]
+        assert res_rev.derived["f_c1"] < res_rev.derived["f_c2"]
+
+        zip_path = tmp_path / "alias_export.zip"
+        export_results(
+            [spec_ok, spec_rev],
+            [res_ok, res_rev],
+            zip_path,
+            settings=FitSettings(weighting="modulus", zim_sign="auto"),
+        )
+        files = _zip_dict(zip_path)
+        xl_name = next(n for n in files if n.endswith("参数汇总.xlsx"))
+        df_param = pd.read_excel(io.BytesIO(files[xl_name]), sheet_name="参数")
+        assert len(df_param) == 2
+        for v in df_param["Rsei"]:
+            assert abs(v - 20.0) / 20.0 < 0.15
+        for v in df_param["Rct"]:
+            assert abs(v - 60.0) / 60.0 < 0.15
+
 
 # ------------------------------------------------------------------ 5. 真实样本测试（需 ECSUITE_SAMPLES）
 def _samples_dir() -> Path:
@@ -428,7 +474,7 @@ class TestRealSamples:
         specs = load_spectra(chi_path, log=lambda *_: None)
         assert len(specs) == 1
         res = fit_spectrum(specs[0], "auto")
-        amap = TEMPLATES[res.template_key].aliases if res.template_key in TEMPLATES else {}
+        amap = res.aliases or (TEMPLATES[res.template_key].aliases if res.template_key in TEMPLATES else {})
         rev = {v: k for k, v in amap.items()}
         rs = res.params.get(rev.get("Rs", "R1"), float("nan"))
         rct = res.params.get(rev.get("Rct", "R2"), float("nan"))
@@ -453,7 +499,7 @@ class TestRealSamples:
         print("\n[真实样本 东华 34 条原位 EIS 拟合结果]")
         n_fail = 0
         for sp, r in zip(specs, results):
-            amap = TEMPLATES[r.template_key].aliases if r.template_key in TEMPLATES else {}
+            amap = r.aliases or (TEMPLATES[r.template_key].aliases if r.template_key in TEMPLATES else {})
             rev = {v: k for k, v in amap.items()}
             rs = r.params.get(rev.get("Rs", "R1"), float("nan"))
             rct = r.params.get(rev.get("Rct", "R2"), float("nan"))
@@ -470,3 +516,62 @@ class TestRealSamples:
         export_results(specs[:4], results[:4], out_zip, origin=True, log=lambda *_: None)
         assert out_zip.is_file()
         assert "dh_sample_EIS拟合/origin/EIS_Fit_Origin.py" in _zip_dict(out_zip)
+
+
+def test_settings_sheet_tracks_actual_fit_settings(tmp_path):
+    """设置表按每条谱实际拟合设置写入：不同取值列序号范围，相同取值只写一个，旧结果才退回界面设置。"""
+    from dataclasses import replace
+    from ecsuite.core.eisfit.export import _build_settings_sheet
+
+    freq = np.logspace(5, -1, 41)
+    circ = parse_cdc("R(QR)")
+    z = circ.impedance(freq, {"R1": 4.0, "CPE1-T": 2e-5, "CPE1-P": 0.85, "R2": 30.0})
+    specs = [Spectrum(name=f"s{i}", freq=freq, z=z, index=i) for i in (1, 2, 3)]
+
+    r1 = fit_spectrum(specs[0], "single_arc", weighting="modulus")
+    r2 = fit_spectrum(specs[1], "single_arc", weighting="unit")
+    r3 = fit_spectrum(specs[2], "single_arc", weighting="unit")
+    assert r1.f_range is None and r1.exclude_inductive is True
+
+    # 故意传入误导性的界面设置，导出“设置”表不应被它覆盖
+    misleading = {
+        "circuit_label": "WRONG",
+        "weighting": "proportional",
+        "f_range": (10.0, 100.0),
+        "exclude_inductive": False,
+    }
+    out_zip = tmp_path / "mixed_w_EIS拟合.zip"
+    export_results(specs, [r1, r2, r3], out_zip, settings=misleading, origin=False, log=lambda *_: None)
+    files = _zip_dict(out_zip)
+    df_set = pd.read_excel(io.BytesIO(files["mixed_w_EIS拟合/参数汇总.xlsx"]), sheet_name="设置")
+    kv = dict(zip(df_set["项目"], df_set["值"]))
+    assert kv["电路"] == "单弧 R(QR)"
+    assert kv["权重"] == "模值加权（modulus）（第 1 条）；不加权（unit）（第 2–3 条）"
+    assert kv["频率范围"] == "全部"
+    assert kv["排除高频感抗点"] == "是（排除高频感抗点）"
+
+    # 全部相同时只写一个值，不带序号
+    r2_mod = fit_spectrum(specs[1], "single_arc", weighting="modulus")
+    r3_mod = fit_spectrum(specs[2], "single_arc", weighting="modulus")
+    df_same = _build_settings_sheet([r1, r2_mod, r3_mod], misleading)
+    kv_same = dict(zip(df_same["项目"], df_same["值"]))
+    assert kv_same["权重"] == "模值加权（modulus）"
+
+    # 自定义电路只写 CDC
+    r_custom = fit_spectrum(specs[0], "R(CR)", weighting="modulus")
+    df_custom = _build_settings_sheet([r_custom], misleading)
+    kv_custom = dict(zip(df_custom["项目"], df_custom["值"]))
+    assert kv_custom["电路"] == "R(CR)"
+
+    # 旧结果（f_range 与 exclude_inductive 均为 None）才退回用 settings
+    r_old = replace(r1, f_range=None, exclude_inductive=None)
+    df_old = _build_settings_sheet([r_old], misleading)
+    kv_old = dict(zip(df_old["项目"], df_old["值"]))
+    assert kv_old["频率范围"] == "10 Hz ~ 100 Hz"
+    assert kv_old["排除高频感抗点"] == "否（保留全部点）"
+
+    # 失败结果也记录实际使用的 f_range 与 exclude_inductive
+    r_fail = fit_spectrum(specs[0], "single_arc", f_range=(1e9, 1e10), exclude_inductive=False)
+    assert r_fail.status == "失败"
+    assert r_fail.f_range == (1e9, 1e10)
+    assert r_fail.exclude_inductive is False

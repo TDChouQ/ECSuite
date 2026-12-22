@@ -139,4 +139,4 @@ DRT 计算直接使用 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) �
 
 完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite-this-work)为准。
 
-EIS 拟合的功能设计参考了 [EISMaster](https://github.com/Jakiewbe/EISMaster)（MIT 许可），自动找分界点的平滑与寻峰谷方法改编自它的代码，许可声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。CPE 有效电容按 Brug 等（*J. Electroanal. Chem.* 1984, 176, 275）的公式换算。
+EIS 拟合的功能设计参考了 [EISMaster](https://github.com/Jakiewbe/EISMaster)（MIT 许可），自动找分界点的平滑与寻峰谷方法改编自它的代码，许可声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。CPE 有效电容按 Hsu–Mansfeld（*Corrosion* 2001, 57(9), 747–748）的公式换算。
