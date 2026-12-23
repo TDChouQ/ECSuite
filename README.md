@@ -3,6 +3,7 @@
 把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。另外可以直接读蓝电、新威充放电仪的原始数据，做循环、倍率、dQ/dV 和 GITT 分析。
 
 - **使用教程**：[docs/tutorial.md](docs/tutorial.md)
+- **命令行接口**（给 AI 助手和脚本调用，输出 JSON）：[docs/cli.md](docs/cli.md)
 - **下载 exe**：[Releases](https://github.com/TDChouQ/ECSuite/releases)。exe 没有代码签名，Windows 弹出安全提示时点“更多信息 → 仍要运行”；想以后不再提示，右键 exe → 属性 → 勾选“解除锁定”（详见[教程](docs/tutorial.md#windows-弹出安全提示)）
 
 > **使用 DRT 功能发表结果时必须引用文献。** 本程序的 DRT 计算代码来自开源软件 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)（F. Ciucci 课题组，MIT 许可），ECSuite 只是加了批处理和界面。要引用的文献见[引用](#引用)。
@@ -100,6 +101,13 @@ python main.py
 
 也可以双击 `run.bat`（优先使用本文件夹里的 `.venv`）。
 
+命令行接口（不开界面，结果以 JSON 输出，用法见 [docs/cli.md](docs/cli.md)）：
+
+```
+python -m ecsuite schema
+python -m ecsuite inspect 数据文件
+```
+
 
 ## 测试
 
@@ -114,7 +122,8 @@ python -m pytest tests
 
 | 路径 | 内容 |
 |---|---|
-| `main.py` | 程序入口 |
+| `main.py` | 程序入口（界面） |
+| `ecsuite/cli.py`、`cli_main.py` | 命令行接口，只调用 `ecsuite/core/`，不导入界面 |
 | `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
