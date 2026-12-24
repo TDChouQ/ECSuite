@@ -43,6 +43,7 @@
 | `schema [命令]` | 列出所有命令、参数、默认值、可选值，EIS 电路模板，各种 `--set` 能用的字段 |
 | `inspect 路径...` | 看文件或文件夹是什么数据、有几条谱 / 几圈、可以用哪些命令 |
 | `cv 文件... -o 文件夹` | CV 分段，出图，汇总峰电流；多个辰华文件按扫速合并 |
+| `cv-map 文件... -o 文件夹` | 不同扫速 CV：每个扫速选一圈，画热图（PNG、Excel、Origin 脚本）；`--list` 只看各圈 |
 | `diffusion 极值表 --v ... --seg ... --n --area --conc` | Randles–Ševčík 扩散系数 |
 | `eis-split 数据 -o 文件夹` | 原位 EIS 分段，导出 txt 和 DRT 输入文件夹 |
 | `eis-drt 数据 -o 文件夹` | 原位 EIS 分段 + DRT，一次做完 |
@@ -71,6 +72,13 @@ ecsuite-cli.exe eis-drt "D:\data\insitu.xlsx" --initial 2 -o "D:\out"
 
 ```
 ecsuite-cli.exe eis-drt --part "D:\data\放电.xlsx" 2 discharge --part "D:\data\充电.xlsx" 0 charge -o "D:\out"
+```
+
+不同扫速 CV 的热图。东华文件要按测量顺序给扫速（mV/s）和每个扫速的圈数，辰华的扫速从文件读；`--pick` 选 `last`、`first` 或第几圈，也可以用 `--segs` 直接指定 Segment：
+
+```
+ecsuite-cli.exe cv-map "D:\data\cv.xlsx" --list
+ecsuite-cli.exe cv-map "D:\data\cv.xlsx" --rates 0.1 0.2 0.5 1 --counts 3 2 2 2 --pick last -o "D:\out"
 ```
 
 EIS 拟合：先拟合第 1～3 条看看，再全部拟合并导出：

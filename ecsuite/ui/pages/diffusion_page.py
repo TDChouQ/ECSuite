@@ -117,9 +117,10 @@ class DiffusionPage(Page):
             if seg_text:
                 self.ed_seg.setText(seg_text)
             if v_text and seg_text:
+                which = "每个扫速用你选的那一圈" if scan_rate.get("picked") else "每个扫速默认取最后一圈"
                 rate_note = (
                     f" 已自动填入多扫速列表 <b>{v_text} V/s</b> 与对应 Segment <b>{seg_text}</b>"
-                    f"（每个扫速默认取最后一圈）。"
+                    f"（{which}）。"
                 )
         elif scan_rate is not None:
             from ...core.methods.protocol import fmt_num

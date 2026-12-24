@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
+from ..cv_loops import LoopCard
 from ..instrument import instrument_label, normalize_instrument
 from ..widgets import (Page, Card, PathEdit, Switch, Banner, LogView, log_card,
                        button, muted, Msg, reveal_in_explorer)
@@ -26,6 +27,7 @@ class CVPage(Page):
         self.instrument = normalize_instrument(instrument)
         self.worker = None
         self.last_zip = None
+        self.zip_files = []
         self.last_scan_rate = None
         self.last_diffusion_info = None
 
@@ -58,6 +60,13 @@ class CVPage(Page):
         card.add(muted("导出的 ZIP 包含 datas/、figures/（可选）和 segment_extrema.xlsx；辰华模式可一次选择多个不同扫速的 txt 合并导出"))
         self.body.addWidget(card)
 
+        # 选圈与热图
+        self.loop_card = LoopCard(settings, self._checked_files, self._checked_out_dir)
+        self.loop_card.log.connect(lambda s: self.log.append(s))
+        self.loop_card.exported.connect(self._map_done)
+        self.loop_card.failed.connect(lambda msg: self.log.append(f"[错误] {msg}"))
+        self.ed_xlsx.textChanged.connect(lambda _: self.loop_card.clear())
+
         # 运行
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(12)
@@ -67,6 +76,7 @@ class CVPage(Page):
         row.addWidget(self.pbar, 1)
         row.addWidget(self.bt_run)
         self.body.addLayout(row)
+        self.body.addWidget(self.loop_card)
 
         # 日志
         self.log = LogView()
@@ -140,18 +150,25 @@ class CVPage(Page):
             self.ed_out.setText(os.path.normpath(d))
 
     # ---------- 运行
-    def run(self):
-        if self.worker and self.worker.isRunning():
-            return
-        files = self._resolve_input_files()
+    def _checked_out_dir(self):
+        """输出文件夹；没有选时提示并返回空。"""
         out_dir = self.ed_out.path()
+        if not out_dir:
+            Msg.warn(self, "请先选择输出文件夹")
+        return out_dir
+
+    def _checked_files(self, need_out=False):
+        """检查输入文件（存在、格式认识、和当前仪器一致），通过时返回文件列表，否则提示并返回 None。"""
+        files = self._resolve_input_files()
         if not files:
-            return Msg.warn(self, "请先选择 CV 数据文件")
+            Msg.warn(self, "请先选择 CV 数据文件")
+            return None
         missing = [f for f in files if not os.path.isfile(f)]
         if missing:
-            return Msg.warn(self, f"文件不存在：{missing[0]}")
-        if not out_dir:
-            return Msg.warn(self, "请先选择输出文件夹")
+            Msg.warn(self, f"文件不存在：{missing[0]}")
+            return None
+        if need_out and not self._checked_out_dir():
+            return None
 
         from ...core import readers
         fmts = []
@@ -159,29 +176,40 @@ class CVPage(Page):
             try:
                 fmt = readers.detect_format(f)
             except Exception as e:
-                return Msg.error(self, f"读取文件失败（{Path(f).name}）：{e}")
+                Msg.error(self, f"读取文件失败（{Path(f).name}）：{e}")
+                return None
             if fmt == "unknown":
-                return Msg.error(
+                Msg.error(
                     self,
                     f"无法识别文件格式：{Path(f).name}\n请确认该文件是东华或辰华工作站导出的 CV 数据。",
                 )
+                return None
             fmts.append(fmt)
 
         if len(files) > 1:
             if any(fmt != "chi" for fmt in fmts):
-                return Msg.error(self, "多文件合并仅支持辰华（CHI）CV 文本文件，请检查所选文件。")
+                Msg.error(self, "多文件合并仅支持辰华（CHI）CV 文本文件，请检查所选文件。")
+                return None
             if self.instrument != "chi":
                 if not Msg.ask_switch(self, "所选文件像是辰华数据，要切换到辰华吗？"):
-                    return
+                    return None
                 self.request_switch_instrument.emit("chi")
         else:
             fmt = fmts[0]
             if fmt != self.instrument:
                 target_label = instrument_label(fmt)
                 if not Msg.ask_switch(self, f"这像是{target_label}数据，要切换到{target_label}吗？"):
-                    return
+                    return None
                 self.request_switch_instrument.emit(fmt)
+        return files
 
+    def run(self):
+        if self.worker and self.worker.isRunning():
+            return
+        files = self._checked_files(need_out=True)
+        if not files:
+            return
+        out_dir = self.ed_out.path()
         figs = self.sw_figs.isChecked()
         self.settings.setValue("cv/out_dir", out_dir)
         self.settings.setValue("cv/last_dir", os.path.dirname(files[0]))
@@ -203,6 +231,7 @@ class CVPage(Page):
         self.worker = FuncWorker(job, self, quiet_errors=(ValueError,))
         self.worker.log.connect(self.log.append)
         self.worker.progress.connect(lambda d, t: (self.pbar.setRange(0, max(t, 1)), self.pbar.setValue(d)))
+        self._run_files = files
         self.worker.done.connect(self._done)
         self.worker.error.connect(self._error)
         self.worker.finished.connect(self._finished)
@@ -210,6 +239,7 @@ class CVPage(Page):
 
     def _done(self, res):
         self.last_zip = res["zip_path"]
+        self.zip_files = self._run_files
         self.last_scan_rate = res.get("scan_rate")
         if res.get("diffusion_v") and res.get("diffusion_seg"):
             self.last_diffusion_info = {
@@ -251,4 +281,16 @@ class CVPage(Page):
         except Exception as e:
             return Msg.error(self, f"取出 segment_extrema.xlsx 失败：{e}")
         self.log.append(f"已取出：{p}")
-        self.send_to_diffusion.emit(p, self.last_diffusion_info)
+        # 在“选圈与热图”里选好了圈时，用选中的那几圈
+        info = self.loop_card.diffusion_info(self.zip_files) or self.last_diffusion_info
+        self.send_to_diffusion.emit(p, info)
+
+    def _map_done(self, res):
+        path = res["zip_path"]
+        self.status.emit("CV 热图：导出完成")
+        self.notify.emit("CV 热图导出完成", f"已保存 {os.path.basename(path)}", True)
+        self.banner.show_message(f"<b>热图已导出</b>：{len(res['rates'])} 个扫速，已保存到 {path}", "success",
+                                 [("打开所在文件夹", lambda: reveal_in_explorer(path))])
+
+    def theme_changed(self):
+        self.loop_card.theme_changed()

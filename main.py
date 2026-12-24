@@ -88,13 +88,15 @@ def selftest(report_path):
 
             fit_ok = _selftest_fit(tmp, lines)
             cycler_ok = _selftest_cycler(tmp, lines)
+            cvmap_ok = _selftest_cvmap(tmp, lines)
 
             ok = (len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
-                  and cycler_ok)
+                  and cycler_ok and cvmap_ok)
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
                         f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}  "
-                        f"fit={'ok' if fit_ok else 'failed'}  cycler={'ok' if cycler_ok else 'failed'}")
+                        f"fit={'ok' if fit_ok else 'failed'}  cycler={'ok' if cycler_ok else 'failed'}  "
+                        f"cvmap={'ok' if cvmap_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())
@@ -182,6 +184,36 @@ def _selftest_cycler(tmp, lines):
     except Exception:
         import traceback
         lines.append("cycler=failed\n" + traceback.format_exc())
+        return False
+
+
+def _selftest_cvmap(tmp, lines):
+    """自检“选圈与热图”：合成 3 个扫速、每个 2 圈的 CV，选最后一圈并导出 ZIP（含 Origin 脚本）。"""
+    import os
+    import traceback
+    import zipfile
+    import numpy as np
+    try:
+        from ecsuite.core import cv_map
+        up = np.linspace(2.5, 4.2, 200)
+        e = np.r_[up, up[::-1][1:]]
+        loops = []
+        for seg in range(1, 7):
+            s = np.sqrt((seg + 1) // 2)
+            i = 1e-3 * s * np.where(np.arange(e.size) < up.size, np.exp(-((e - 3.5) / 0.1) ** 2),
+                                    -np.exp(-((e - 3.35) / 0.1) ** 2))
+            loops.append(cv_map.Loop(seg, "selftest.txt", e, i))
+        cv_map.assign_rates(loops, [0.1, 0.2, 0.3], 2)
+        cv_map.pick(loops, "last")
+        res = cv_map.export_cv_map(loops, tmp, "selftest", log=lambda *a: None)
+        with zipfile.ZipFile(res["zip_path"]) as zf:
+            names = zf.namelist()
+        missing = [n for n in ("CV_map.xlsx", "CV_map.png", "origin/CV_Origin.py") if n not in names]
+        ok = res["segs"] == [2, 4, 6] and not missing
+        lines.append(f"cvmap={'ok' if ok else 'failed'} (segs={res['segs']}, files={len(names)}, missing={missing})")
+        return ok
+    except Exception:
+        lines.append("cvmap=failed\n" + traceback.format_exc())
         return False
 
 

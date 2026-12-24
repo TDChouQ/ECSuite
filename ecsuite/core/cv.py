@@ -250,6 +250,19 @@ def export_cv_zip(xlsx_path, out_dir, make_figures=True, log=print, progress=Non
     return dict(zip_path=str(zip_path), segments=n_seg, scan_rate=scan_rate)
 
 
+def load_chi_files_by_rate(paths, log=print):
+    """读取多个辰华 CV 文件，按扫速升序排好，返回 [(路径, 扫速或 None, [(圈号, DataFrame)])]。
+    缺少扫速的排在末尾，同扫速按文件名自然排序。合并导出和选圈共用，保证 Segment 编号一致。"""
+    from .chi_io import _natural_key, chi_cv_to_segments
+
+    loaded = []
+    for p in map(Path, paths):
+        header, segs = chi_cv_to_segments(p, log_fn=log)
+        loaded.append((p, header.get("scan_rate"), segs))
+    loaded.sort(key=lambda x: (x[1] is None, x[1] if x[1] is not None else float("inf"), _natural_key(x[0].name)))
+    return loaded
+
+
 def export_chi_cv_multi_zip(paths, out_dir, make_figures=True, log=print, progress=None):
     """
     合并多个不同扫速的 CHI CV 文件到一个标准 ZIP（datas/Segment1..N.txt、figures/、segment_extrema.xlsx）。
@@ -263,20 +276,12 @@ def export_chi_cv_multi_zip(paths, out_dir, make_figures=True, log=print, progre
     if len(file_paths) == 1:
         return export_cv_zip(file_paths[0], out_dir, make_figures=make_figures, log=log, progress=progress)
 
-    from .chi_io import _natural_key, chi_cv_to_segments
     from .methods.protocol import fmt_num
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    loaded = []
-    for p in file_paths:
-        header, segs = chi_cv_to_segments(p, log_fn=log)
-        rate = header.get("scan_rate")
-        loaded.append((p, rate, segs))
-
-    # 按扫速升序排序（缺少扫速的排在末尾，同扫速按文件名自然排序）
-    loaded.sort(key=lambda x: (x[1] is None, x[1] if x[1] is not None else float("inf"), _natural_key(x[0].name)))
+    loaded = load_chi_files_by_rate(file_paths, log)
 
     merged_segments = []
     seg_rate_map = {}

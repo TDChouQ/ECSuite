@@ -476,7 +476,7 @@ class MainWindow(QtWidgets.QWidget):
     # ---------- 关闭
     def _running(self):
         return [w for w in (self.cv_page.worker, self.eis_page.worker, self.drt_page.worker, self.fit_page.worker,
-                                  self.cycler_page.worker)
+                                  self.cycler_page.worker, self.cv_page.loop_card.worker)
                 if w is not None and w.isRunning()]
 
     def closeEvent(self, e):

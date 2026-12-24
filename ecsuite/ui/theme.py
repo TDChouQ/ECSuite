@@ -222,11 +222,11 @@ QPushButton[kind="ghost"]:hover {{ background: {c['hover']}; color: {c['text']};
 
 /* 复选框 */
 QCheckBox {{ spacing: 8px; background: transparent; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {c['border_strong']};
+QCheckBox::indicator, QTableView::indicator {{ width: 16px; height: 16px; border: 1px solid {c['border_strong']};
     border-radius: 4px; background: {c['input']}; }}
-QCheckBox::indicator:hover {{ border-color: {c['accent']}; }}
-QCheckBox::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']}; image: url({i['check']}); }}
-QCheckBox::indicator:disabled {{ background: {c['input_disabled']}; border-color: {c['border']}; }}
+QCheckBox::indicator:hover, QTableView::indicator:hover {{ border-color: {c['accent']}; }}
+QCheckBox::indicator:checked, QTableView::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']}; image: url({i['check']}); }}
+QCheckBox::indicator:disabled, QTableView::indicator:disabled {{ background: {c['input_disabled']}; border-color: {c['border']}; }}
 QCheckBox:disabled {{ color: {c['faint']}; }}
 
 /* 进度条 */
