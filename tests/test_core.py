@@ -296,7 +296,7 @@ class FakeOrigin:
         def get_book(self): return self.book
         def lt_range(self, full=True): return f"[{self.book.name}]{self.name}"
         def from_list(self, col, data, lname="", units="", comments="", axis=""):
-            assert 0 <= col < self.cols and axis in ("", "X", "Y")
+            assert 0 <= col < self.cols and axis in ("", "X", "Y", "N")
             self.data[col] = dict(data=list(data), lname=lname, units=units, comments=comments, axis=axis)
 
     class Book:

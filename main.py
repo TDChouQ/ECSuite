@@ -209,7 +209,13 @@ def _selftest_cvmap(tmp, lines):
         with zipfile.ZipFile(res["zip_path"]) as zf:
             names = zf.namelist()
         missing = [n for n in ("CV_map.xlsx", "CV_map.png", "origin/CV_Origin.py") if n not in names]
-        ok = res["segs"] == [2, 4, 6] and not missing
+        from ecsuite.core import cv_kinetics
+        kin = cv_kinetics.export_kinetics(loops, tmp, "selftest", log=lambda *a: None)
+        with zipfile.ZipFile(kin["zip_path"]) as zf:
+            knames = zf.namelist()
+        missing += [n for n in ("CV_kinetics.xlsx", "CV_kinetics.png", f"origin/{cv_kinetics.SCRIPT_NAME}") if n not in knames]
+        b = kin["result"].b_raw["anodic"]
+        ok = res["segs"] == [2, 4, 6] and not missing and b is not None and abs(b.b - 0.5) < 0.01
         lines.append(f"cvmap={'ok' if ok else 'failed'} (segs={res['segs']}, files={len(names)}, missing={missing})")
         return ok
     except Exception:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
+from ..cv_kinetics_card import KineticsCard
 from ..cv_loops import LoopCard
 from ..instrument import instrument_label, normalize_instrument
 from ..widgets import (Page, Card, PathEdit, Switch, Banner, LogView, log_card,
@@ -67,6 +68,13 @@ class CVPage(Page):
         self.loop_card.failed.connect(lambda msg: self.log.append(f"[错误] {msg}"))
         self.ed_xlsx.textChanged.connect(lambda _: self.loop_card.clear())
 
+        # 动力学分析
+        self.kin_card = KineticsCard(self.loop_card, self._checked_out_dir)
+        self.kin_card.log.connect(lambda s: self.log.append(s))
+        self.kin_card.exported.connect(self._kin_done)
+        self.kin_card.failed.connect(lambda msg: self.log.append(f"[错误] {msg}"))
+        self.kin_card.to_diffusion.connect(self.send_to_diffusion)
+
         # 运行
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(12)
@@ -77,6 +85,7 @@ class CVPage(Page):
         row.addWidget(self.bt_run)
         self.body.addLayout(row)
         self.body.addWidget(self.loop_card)
+        self.body.addWidget(self.kin_card)
 
         # 日志
         self.log = LogView()
@@ -292,5 +301,13 @@ class CVPage(Page):
         self.banner.show_message(f"<b>热图已导出</b>：{len(res['rates'])} 个扫速，已保存到 {path}", "success",
                                  [("打开所在文件夹", lambda: reveal_in_explorer(path))])
 
+    def _kin_done(self, res):
+        path = res["zip_path"]
+        self.status.emit("CV 动力学：导出完成")
+        self.notify.emit("CV 动力学导出完成", f"已保存 {os.path.basename(path)}", True)
+        self.banner.show_message(f"<b>动力学结果已导出</b>：{len(res['result'].rates)} 个扫速，已保存到 {path}", "success",
+                                 [("打开所在文件夹", lambda: reveal_in_explorer(path))])
+
     def theme_changed(self):
         self.loop_card.theme_changed()
+        self.kin_card.theme_changed()

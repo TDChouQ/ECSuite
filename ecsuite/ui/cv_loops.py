@@ -32,6 +32,7 @@ class LoopCard(Card):
     log = QtCore.pyqtSignal(str)
     exported = QtCore.pyqtSignal(object)        # export_cv_map 的返回值
     failed = QtCore.pyqtSignal(str)
+    changed = QtCore.pyqtSignal()               # 读取、选圈或扫速变了
 
     def __init__(self, settings, get_files, get_out_dir):
         """get_files() 返回检查过的输入文件列表（检查不通过时自己提示并返回 None）；get_out_dir() 返回输出文件夹。"""
@@ -178,7 +179,7 @@ class LoopCard(Card):
             self._note(str(e))
         self._fill()
 
-    def _fill(self):
+    def _fill(self, notify=True):
         self._syncing = True
         t = self.table
         t.setRowCount(len(self.loops))
@@ -205,6 +206,8 @@ class LoopCard(Card):
                 t.setItem(r, c, it)
         t.setVisible(bool(self.loops))
         self._syncing = False
+        if notify:
+            self.changed.emit()
         self._preview()
 
     def _item_changed(self, item):
@@ -225,6 +228,10 @@ class LoopCard(Card):
         QtCore.QTimer.singleShot(0, self._fill)
 
     # ---------- 预览和导出
+    def out_name(self) -> str:
+        """导出文件名的前缀。"""
+        return Path(self.files[0]).stem if len(self.files) == 1 else (Path(self.files[0]).parent.name or "CHI_CV")
+
     def _preview(self):
         if not self.loops:
             self.plot.hide()
@@ -247,7 +254,7 @@ class LoopCard(Card):
         self._sync_enabled(self.is_running())
 
     def theme_changed(self):
-        self._fill()
+        self._fill(notify=False)
 
     def diffusion_info(self, files):
         """选中的圈换成扩散系数页要的列表；没选好、或读的不是这些文件时返回 None。"""
@@ -264,7 +271,7 @@ class LoopCard(Card):
         out_dir = self.get_out_dir()
         if not out_dir:
             return
-        name = Path(self.files[0]).stem if len(self.files) == 1 else (Path(self.files[0]).parent.name or "CHI_CV")
+        name = self.out_name()
         loops = [dataclasses.replace(lp) for lp in self.loops]
         self._start(lambda log, progress, should_stop: cv_map.export_cv_map(loops, out_dir, name, log=log),
                     self.exported.emit)

@@ -17,7 +17,7 @@
 | 页面 | 作用 |
 |---|---|
 | 方法生成器 | 按电池类型（正极 / 负极 / 全电池）和参数生成原位 EIS / 多扫速 CV 方法文件（辰华 `.mcr` 宏、东华 `.xml`），支持检查预览与按容量自动拆段 |
-| CV 分段导出 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华（单/多扫速 `.txt` 合并）循环伏安数据，按 Segment 拆分导出、出图并汇总峰电流（`segment_extrema.xlsx`）；可手动选圈，画不同扫速 CV 的热图（含 Origin 脚本） |
+| CV 分段导出 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华（单/多扫速 `.txt` 合并）循环伏安数据，按 Segment 拆分导出、出图并汇总峰电流（`segment_extrema.xlsx`）；可手动选圈，画不同扫速 CV 的热图，算扣基线的峰电流、b 值和电容贡献（均含 Origin 脚本） |
 | 扩散系数计算 | Randles–Ševčík 方程，对 i_p 与 √v 线性拟合，由阳极峰、阴极峰分别计算 D |
 | 原位 EIS 分段 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华 EIS 数据文件夹，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv`；充电、放电分几次测的数据可以按顺序合并成一套再处理 |
 | DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |

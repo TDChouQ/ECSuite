@@ -132,6 +132,7 @@ _COMMAND_EXAMPLES: dict[str, str] = {
     "schema": "python -m ecsuite schema fit",
     "inspect": "python -m ecsuite inspect data.xlsx",
     "cv": "python -m ecsuite cv cv_data.xlsx -o out_dir",
+    "cv-kinetics": "python -m ecsuite cv-kinetics cv_data.xlsx --rates 0.1 0.2 0.5 1 --counts 3 --pick last -o out_dir",
     "cv-map": "python -m ecsuite cv-map cv_data.xlsx --rates 0.1 0.2 0.5 1 --counts 3 --pick last -o out_dir",
     "diffusion": "python -m ecsuite diffusion extrema.xlsx --v 0.0001 0.0002 --seg 1 2 --n 1 --area 1.13 --conc 0.02 -o out_dir",
     "eis-split": "python -m ecsuite eis-split insitu.xlsx -o out_dir --initial 2",
@@ -940,7 +941,7 @@ def _inspect_one(path_str: str, initial_count: int) -> dict[str, Any]:
                     "path": abs_p,
                     "type": "donghua_cv",
                     "segments": len(cv_segs),
-                    "suggested_commands": ["cv", "cv-map"],
+                    "suggested_commands": ["cv", "cv-map", "cv-kinetics"],
                 }
 
         elif fmt == "chi":
@@ -969,7 +970,7 @@ def _inspect_one(path_str: str, initial_count: int) -> dict[str, Any]:
                     "scan_rate": header.get("scan_rate"),
                     "n_points": int(len(df)),
                     "segments_header": header.get("segments"),
-                    "suggested_commands": ["cv", "cv-map"],
+                    "suggested_commands": ["cv", "cv-map", "cv-kinetics"],
                 }
             return {
                 "path": abs_p,
@@ -1078,11 +1079,8 @@ def _parse_pick(text: str):
     raise argparse.ArgumentTypeError(f"应为 last、first 或正整数：{text!r}")
 
 
-def _cmd_cv_map(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
-    inputs = [_require_exists(p, expect_dir=False) for p in args.paths]
-    if not args.list and not args.output:
-        raise _CLIError("InvalidArgs", "需要 -o 输出文件夹（只看各圈信息时用 --list）。", exit_code=2)
-
+def _picked_loops(args, inputs, log, need_rates=True):
+    """按 --rates / --counts / --pick / --segs 读取并选圈。返回 (loops, warnings)。"""
     from .core import cv_map
 
     loops = cv_map.load_loops(inputs, log=log)
@@ -1092,13 +1090,69 @@ def _cmd_cv_map(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
             raise _CLIError("InvalidArgs", "这些文件里已有扫速，不要再给 --rates / --counts。", exit_code=2)
     elif args.rates:
         warnings += cv_map.assign_rates(loops, args.rates, args.counts or [3])
-    elif not args.list:
+    elif need_rates:
         raise _CLIError("InvalidArgs", "文件里没有扫速，需要用 --rates 按测量顺序给出（mV/s）。", exit_code=2)
     if args.segs:
         cv_map.select_segments(loops, args.segs)
     else:
         warnings += cv_map.pick(loops, args.pick)
+    return loops, warnings
 
+
+def _cmd_cv_kinetics(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
+    inputs = [_require_exists(p, expect_dir=False) for p in args.paths]
+    for r in (args.ox_range, args.red_range):
+        if r and r[0] == r[1]:
+            raise _CLIError("InvalidArgs", "峰的电位范围要给两个不同的数。", exit_code=2)
+
+    from .core import cv_kinetics, cv_map
+
+    loops, warnings = _picked_loops(args, inputs, log)
+    ranges = {k: tuple(v) for k, v in (("anodic", args.ox_range), ("cathodic", args.red_range)) if v}
+    outputs: list[str] = []
+    if args.output:
+        name = inputs[0].stem if len(inputs) == 1 else (inputs[0].parent.name or "CHI_CV")
+        out_dir = Path(os.path.abspath(args.output))
+        _check_outputs_safe([out_dir / f"{name}_CV动力学.zip", out_dir / f"{name}_{cv_kinetics.EXTREMA_NAME}"], inputs,
+                            overwrite=overwrite, json_file=json_file)
+        res = cv_kinetics.export_kinetics(loops, out_dir, name, ranges, log=log)
+        r = res["result"]
+        outputs = [res["zip_path"], cv_kinetics.save_extrema(r, out_dir, name)]
+    else:
+        r = cv_kinetics.analyze(loops, ranges)
+    warnings += r.notes
+
+    def fit(f):
+        return None if f is None else {"b": f.b, "b_se": f.se, "lg_a": f.a, "r2": f.r2, "n": f.n}
+
+    lists = cv_map.diffusion_lists(loops)
+    result = {
+        "zip_path": outputs[0] if outputs else None,
+        "extrema_path": outputs[1] if outputs else None,
+        "diffusion_v": lists["v_text"],
+        "diffusion_seg": lists["seg_text"],
+        "rates": [float(v) for v in r.rates],
+        "segs": list(r.segs),
+        "b": {k: {"raw": fit(r.b_raw[k]), "baseline_corrected": fit(r.b_net[k])} for k in cv_map.KINDS},
+        "peaks": {
+            k: [None if p is None else {"rate": p.rate, "seg": p.seg, "e_V": p.e, "i_raw_mA": p.raw, "baseline_mA": p.base,
+                                        "i_net_mA": p.net} for p in r.peaks[k]]
+            for k in cv_map.KINDS
+        },
+        "capacitive_percent": [float(c) for c in r.cap],
+        "capacitive_quality": r.quality,
+    }
+    return result, outputs, warnings
+
+
+def _cmd_cv_map(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
+    inputs = [_require_exists(p, expect_dir=False) for p in args.paths]
+    if not args.list and not args.output:
+        raise _CLIError("InvalidArgs", "需要 -o 输出文件夹（只看各圈信息时用 --list）。", exit_code=2)
+
+    from .core import cv_map
+
+    loops, warnings = _picked_loops(args, inputs, log, need_rates=not args.list)
     outputs: list[str] = []
     info: dict[str, Any] = {"zip_path": None, "rates": None, "segs": None}
     lists: dict[str, Any] = {}
@@ -1943,12 +1997,19 @@ def _build_parser() -> tuple[_JsonArgumentParser, dict[str, argparse.ArgumentPar
     p_map = add_cmd("cv-map", "不同扫速 CV：每个扫速选一圈，导出热图（PNG、Excel、Origin 脚本）")
     p_map.add_argument("paths", nargs="+", help="一个东华 CV 文件，或一个 / 多个辰华 CV 文件")
     p_map.add_argument("-o", "--output", default=None, help="输出文件夹（--list 时不需要）")
-    p_map.add_argument("--rates", nargs="+", type=float, default=None,
-                       help="扫速列表（mV/s，按测量顺序）；东华必填，辰华从文件读取")
-    p_map.add_argument("--counts", nargs="+", type=int, default=None, help="每个扫速的圈数：一个数，或和 --rates 一样多（默认 3）")
-    p_map.add_argument("--pick", type=_parse_pick, default="last", help="每个扫速选哪一圈：last（默认）/ first / 第几圈")
-    p_map.add_argument("--segs", nargs="+", type=int, default=None, help="直接指定 Segment 编号（给了就不看 --pick）")
     p_map.add_argument("--list", action="store_true", help="只返回各圈信息，不写文件")
+
+    p_kin = add_cmd("cv-kinetics", "不同扫速 CV：峰电流扣基线、b 值、电容贡献（至少 3 个扫速）")
+    p_kin.add_argument("paths", nargs="+", help="一个东华 CV 文件，或一个 / 多个辰华 CV 文件")
+    p_kin.add_argument("-o", "--output", default=None, help="输出文件夹（不给时只返回结果，不写文件）")
+    p_kin.add_argument("--ox-range", nargs=2, type=float, default=None, metavar=("LOW", "HIGH"), help="氧化峰所在的电位范围（V），默认自动")
+    p_kin.add_argument("--red-range", nargs=2, type=float, default=None, metavar=("LOW", "HIGH"), help="还原峰所在的电位范围（V），默认自动")
+    for p in (p_map, p_kin):
+        p.add_argument("--rates", nargs="+", type=float, default=None,
+                       help="扫速列表（mV/s，按测量顺序）；东华必填，辰华从文件读取")
+        p.add_argument("--counts", nargs="+", type=int, default=None, help="每个扫速的圈数：一个数，或和 --rates 一样多（默认 3）")
+        p.add_argument("--pick", type=_parse_pick, default="last", help="每个扫速选哪一圈：last（默认）/ first / 第几圈")
+        p.add_argument("--segs", nargs="+", type=int, default=None, help="直接指定 Segment 编号（给了就不看 --pick）")
 
     p_diff = add_cmd("diffusion", "由 CV 极值表计算 Randles-Ševčík 扩散系数")
     p_diff.add_argument("extrema", help="segment_extrema.xlsx 路径")
@@ -2050,6 +2111,7 @@ _HANDLERS = {
     "inspect": _cmd_inspect,
     "cv": _cmd_cv,
     "cv-map": _cmd_cv_map,
+    "cv-kinetics": _cmd_cv_kinetics,
     "diffusion": _cmd_diffusion,
     "eis-split": _cmd_eis_split,
     "eis-drt": _cmd_eis_drt,

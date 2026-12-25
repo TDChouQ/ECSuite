@@ -44,6 +44,7 @@
 | `inspect 路径...` | 看文件或文件夹是什么数据、有几条谱 / 几圈、可以用哪些命令 |
 | `cv 文件... -o 文件夹` | CV 分段，出图，汇总峰电流；多个辰华文件按扫速合并 |
 | `cv-map 文件... -o 文件夹` | 不同扫速 CV：每个扫速选一圈，画热图（PNG、Excel、Origin 脚本）；`--list` 只看各圈 |
+| `cv-kinetics 文件... [-o 文件夹]` | 不同扫速 CV：峰电流扣基线、b 值、电容贡献；不给 `-o` 时只返回结果 |
 | `diffusion 极值表 --v ... --seg ... --n --area --conc` | Randles–Ševčík 扩散系数 |
 | `eis-split 数据 -o 文件夹` | 原位 EIS 分段，导出 txt 和 DRT 输入文件夹 |
 | `eis-drt 数据 -o 文件夹` | 原位 EIS 分段 + DRT，一次做完 |
@@ -79,6 +80,13 @@ ecsuite-cli.exe eis-drt --part "D:\data\放电.xlsx" 2 discharge --part "D:\data
 ```
 ecsuite-cli.exe cv-map "D:\data\cv.xlsx" --list
 ecsuite-cli.exe cv-map "D:\data\cv.xlsx" --rates 0.1 0.2 0.5 1 --counts 3 2 2 2 --pick last -o "D:\out"
+```
+
+b 值和电容贡献，选圈的参数和 `cv-map` 一样，至少 3 个扫速。自动认错峰时用 `--ox-range`、`--red-range` 给出峰所在的电位范围（V）。`b.*.raw` 是文献通用的 b 值（实测峰电流），`baseline_corrected` 只作参考。结果里 `capacitive_quality` 是 `bad` 时，不要引用电容贡献：
+
+```
+ecsuite-cli.exe cv-kinetics "D:\data\cv.xlsx" --rates 0.1 0.2 0.5 1 --counts 3 2 2 2 -o "D:\out"
+ecsuite-cli.exe cv-kinetics "D:\data\cv.xlsx" --rates 0.1 0.2 0.5 1 --counts 3 2 2 2 --ox-range 3.3 3.8
 ```
 
 EIS 拟合：先拟合第 1～3 条看看，再全部拟合并导出：
