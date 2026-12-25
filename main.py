@@ -90,13 +90,15 @@ def selftest(report_path):
             cycler_ok = _selftest_cycler(tmp, lines)
             cvmap_ok = _selftest_cvmap(tmp, lines)
 
-            ok = (len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
+            from urllib.request import HTTPSHandler      # 检查更新要用；打包漏了 ssl 时这里会失败（不联网）
+            https_ok = bool(HTTPSHandler())
+            ok = (https_ok and len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
                   and cycler_ok and cvmap_ok)
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
                         f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}  "
                         f"fit={'ok' if fit_ok else 'failed'}  cycler={'ok' if cycler_ok else 'failed'}  "
-                        f"cvmap={'ok' if cvmap_ok else 'failed'}")
+                        f"cvmap={'ok' if cvmap_ok else 'failed'}  https={'ok' if https_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())
@@ -301,6 +303,7 @@ def main():
             w.raise_()
             w.activateWindow()
         marks.append(("window_shown", time.perf_counter()))
+        w.updater.start()                           # 稍后在后台检查更新
     except Exception:
         import traceback
         _close_bootloader_splash()

@@ -10,6 +10,7 @@ from . import theme
 from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain_of, instrument_label,
                          normalize_battery, normalize_domain, normalize_instrument)
 from .widgets import NavButton, LinkHint, Msg
+from .update_check import UpdateChecker
 from .workers import DrtLoader
 from .pages.battery_method_page import BatteryMethodPage
 from .pages.cv_page import CVPage
@@ -192,6 +193,8 @@ class MainWindow(QtWidgets.QWidget):
         ver = QtWidgets.QLabel(f"v{__version__}  ·  DRT 基于 pyDRTtools"); ver.setObjectName("Version")
         ver.setContentsMargins(8, 6, 0, 0)
         sl.addWidget(ver)
+        self.updater = UpdateChecker(self)               # 由 main.py 启动自动检查；测试和截图时不联网
+        sl.addWidget(self.updater.bt_check, 0, Qt.AlignLeft)
         root.addWidget(side)
 
         # ---------------- 右侧
@@ -201,6 +204,7 @@ class MainWindow(QtWidgets.QWidget):
         self.stack = QtWidgets.QStackedWidget()
         for key in self.PAGES:
             self.stack.addWidget(self.pages[key])
+        right.addWidget(self.updater.bar)
         right.addWidget(self.stack, 1)
         footer = QtWidgets.QFrame(); footer.setObjectName("Footer"); footer.setFixedHeight(28)
         fl = QtWidgets.QHBoxLayout(footer); fl.setContentsMargins(28, 0, 28, 0)
@@ -409,6 +413,10 @@ class MainWindow(QtWidgets.QWidget):
         self.act_to_tray.setCheckable(True)
         self.act_to_tray.setChecked(self.settings.value("ui/close_to_tray", False, type=bool))
         self.act_to_tray.toggled.connect(lambda on: self.settings.setValue("ui/close_to_tray", on))
+        self.act_update = menu.addAction("自动检查更新")
+        self.act_update.setCheckable(True)
+        self.act_update.toggled.connect(self.updater.set_auto)
+        menu.addAction("检查更新…", self._check_update_from_tray)
         menu.addSeparator()
         menu.addAction("退出 ECSuite", self.quit_app)
         menu.aboutToShow.connect(self._sync_tray_menu)
@@ -436,6 +444,11 @@ class MainWindow(QtWidgets.QWidget):
         self.act_toggle.setText("隐藏到托盘" if visible else "显示主窗口")
         dark = theme.current()["name"] == "dark"
         self.act_theme.setText("切换到浅色模式" if dark else "切换到深色模式")
+        self.act_update.setChecked(self.updater.auto)
+
+    def _check_update_from_tray(self):
+        self.show_from_tray()
+        self.updater.check(manual=True)
 
     def _tray_activated(self, reason):
         if reason in (QtWidgets.QSystemTrayIcon.Trigger, QtWidgets.QSystemTrayIcon.DoubleClick):
