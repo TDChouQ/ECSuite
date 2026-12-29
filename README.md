@@ -121,6 +121,8 @@ python -m pytest tests
 
 把环境变量 `ECSUITE_SRC` 指向放有原版 `ECTools/` 和 `DRT_Batch/` 源码的文件夹时，会额外做 CV、EIS 分段与原版输出逐字节对照的测试；没有时这部分自动跳过。DRT 用 `tests/data/` 里 v1.10.0 的结果作参考（合成谱）。
 
+推送到 GitHub 后会自动在 Windows 上跑一遍（`.github/workflows/tests.yml`），只用合成数据。
+
 ## 代码结构
 
 | 路径 | 内容 |
