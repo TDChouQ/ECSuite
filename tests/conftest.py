@@ -119,3 +119,24 @@ def qapp():
     from PyQt5 import QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
     yield app
+
+
+@pytest.fixture(autouse=True)
+def _destroy_windows(qapp):
+    """每个测试结束后销毁它开的窗口。
+
+    只 close() 不销毁时，旧窗口会越积越多：每开一个新窗口都要给所有旧窗口重新套样式，越跑越慢，最后 Qt 可能崩溃。
+    """
+    yield
+    from PyQt5 import QtCore
+    windows = [w for w in qapp.topLevelWidgets() if w.parent() is None]
+    if not windows:
+        return
+    qapp.processEvents()                                   # 先让排队的重画跑完
+    for w in windows:
+        for t in w.findChildren(QtCore.QThread):
+            t.wait(30000)
+        w.hide()
+        w.deleteLater()
+    qapp.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    qapp.processEvents()
