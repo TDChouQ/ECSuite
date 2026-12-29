@@ -9,6 +9,7 @@
     ├── fits/<分组>/<序号>_<分组>_<电位>V_fit.txt
     ├── figures/<分组>/<序号>_<分组>_<电位>V_fit.png
     ├── trend/参数趋势.png （>= 2 条谱时）
+    ├── check/数据核对.xlsx、KK_overview.png、DRT_peaks.png（做过 KK 检验或 DRT 对照时）
     └── origin/EIS_Fit_Origin.py、如何在Origin里生成图表.txt（origin=True 时）
 """
 from __future__ import annotations
@@ -660,6 +661,7 @@ def export_results(
     origin: bool = True,
     log=print,
     source_name: Optional[str] = None,
+    check: Optional[Mapping[str, Any]] = None,
 ) -> Path:
     """
     将等效电路拟合结果打包导出为单个 ZIP（Spec 5.2 & 5.3）。
@@ -672,6 +674,8 @@ def export_results(
     - origin：是否同时输出 origin/EIS_Fit_Origin.py 与说明（默认 True）
     - log：日志回调
     - source_name：可选来源名，决定 ZIP 内顶层目录 `<来源名>_EIS拟合`
+    - check：可选，KK 检验和 DRT 对照的结果，dict(spectra=, kk=, cmp=)，多写一个 check/ 文件夹。
+      其中的 spectra 可以是全部谱（没拟合的也算），kk、cmp 按它里面的位置对应
     """
     n_pairs = min(len(spectra), len(results))
     if n_pairs == 0:
@@ -743,7 +747,13 @@ def export_results(
             )
             log("已输出 Origin 脚本：origin/EIS_Fit_Origin.py")
 
-        # 6. 打包为 ZIP
+        # 6. KK 检验、和 DRT 对照（做过才有）
+        if check:
+            from ..eis_crosscheck import write_check
+            if write_check(work / "check", **check):
+                log("已输出核对结果：check/数据核对.xlsx")
+
+        # 7. 打包为 ZIP
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for dirpath, _, filenames in os.walk(work):
                 for fname in sorted(filenames):

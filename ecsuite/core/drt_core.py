@@ -13,6 +13,7 @@ zip 内结构：
         parameters.txt              本次使用的参数、每个文件的 lambda、失败记录
         data/...                    （可选）原始数据副本
         summary/...                 （可选）原位汇总：DRT_all.xlsx、叠加图、DRT_map.png
+        peaks/DRT_peaks.xlsx / .png 峰分析：峰位、面积（= 电阻）和跨谱趋势，见 drt_peaks.py
         origin/DRT_Origin.py        （可选）Origin 脚本：在 Origin 里运行，得到数据表和画好的图
 
 相对原 DRT_Batch 的扩展（平铺文件夹的默认行为不变）：
@@ -47,6 +48,7 @@ from pyDRTtools import simple_run as _simple_run  # noqa: F401
 from .drt_options import (DISCRETIZATIONS, DATA_USED, INDUCTANCE, DERIVATIVES,
                           LAMBDA_METHODS, RBF_SHAPES, TAU_GRIDS, DRTParams)
 
+from . import drt_peaks
 from .drt_files import MANIFEST_NAME, list_input_files, default_zip_path
 
 
@@ -156,7 +158,12 @@ def _tidy_spectrum(f, zr, zi):
 
 def run_one_file(path, p: DRTParams) -> DRTEntry:
     """读一个文件，做 pyDRTtools 的 Simple Run。"""
-    f, zr, zi, notes = _tidy_spectrum(*load_eis(path))
+    return run_spectrum(*load_eis(path), p)
+
+
+def run_spectrum(f, zr, zi, p: DRTParams) -> DRTEntry:
+    """对一条谱（频率 Hz、Z'、Z''）做 pyDRTtools 的 Simple Run。"""
+    f, zr, zi, notes = _tidy_spectrum(*(np.asarray(a, float).ravel() for a in (f, zr, zi)))
     opts = ridge_options(p)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -250,7 +257,8 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
     outdir, figdir = os.path.join(work, "data_out"), os.path.join(work, "figures")
     os.makedirs(outdir); os.makedirs(figdir)
     keep = insitu_summary or origin
-    meta = _load_meta(input_dir, files) if keep else {}
+    meta = _load_meta(input_dir, files)
+    peak_items = []
 
     ok, failed, lambdas, hints, used_bases, records = [], [], {}, {}, set(), []
     stopped = False
@@ -281,6 +289,8 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
             if entry.warnings:
                 hints[f] = entry.warnings
             ok.append(f)
+            peak_items.append(dict(name=base, **meta[f], peaks=drt_peaks.find_drt_peaks(
+                entry.out_tau_vec, entry.gamma, entry.freq.min(), entry.freq.max())))
             if keep:
                 records.append(dict(
                     file=f, **meta[f],
@@ -306,10 +316,17 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
             shutil.copy2(os.path.join(input_dir, f), dst)
 
     summary_note = ""
+    if peak_items:
+        try:
+            write_peaks(os.path.join(work, "peaks"), peak_items)
+            log("已输出峰分析：peaks/DRT_peaks.xlsx（峰位、面积和跨谱趋势）")
+            summary_note = "peaks/DRT_peaks.xlsx：峰位和峰面积，算法见其中的“说明”表。\n"
+        except Exception as e:
+            log(f"    ✗ 没有输出峰分析：{type(e).__name__}: {e}")
     if insitu_summary and len(records) >= 2:
         try:
             log("正在生成原位汇总图表…")
-            summary_note = write_insitu_summary(os.path.join(work, "summary"), records)
+            summary_note += write_insitu_summary(os.path.join(work, "summary"), records)
         except Exception as e:
             log(f"    ✗ 原位汇总生成失败：{type(e).__name__}: {e}")
             log(traceback.format_exc())
@@ -333,6 +350,17 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
     if not ok:
         raise RuntimeError("所有文件都处理失败，没有生成压缩包。请查看日志里的错误信息。")
     return dict(ok=ok, failed=failed, stopped=stopped, seconds=seconds, files=files)
+
+
+def write_peaks(folder, items):
+    """写 DRT_peaks.xlsx；同一个峰在两条以上的谱里出现时另画趋势图。"""
+    os.makedirs(folder, exist_ok=True)
+    items = sorted(items, key=lambda it: it["index"])
+    drt_peaks.track_peaks([it["peaks"] for it in items])
+    with pd.ExcelWriter(os.path.join(folder, "DRT_peaks.xlsx")) as xw:
+        for name, df in drt_peaks.frames(items).items():
+            df.to_excel(xw, sheet_name=name, index=False)
+    drt_peaks.save_trend(os.path.join(folder, "DRT_peaks.png"), items)
 
 
 def zip_dir(src_root, zip_path):

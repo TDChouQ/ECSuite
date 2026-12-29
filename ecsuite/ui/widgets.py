@@ -353,6 +353,11 @@ def _icon_path(kind, r):
         path.lineTo(P(0.95, 0.30))
         for fx, fy in ((0.20, 0.42), (0.48, 0.34), (0.82, 0.54)):
             path.addEllipse(P(fx, fy), 0.075 * w, 0.075 * w)
+    elif kind == "arrhenius":        # 坐标轴 + 向下的直线和数据点
+        path.moveTo(P(0.08, 0.06)); path.lineTo(P(0.08, 0.92)); path.lineTo(P(0.96, 0.92))
+        path.moveTo(P(0.20, 0.18)); path.lineTo(P(0.88, 0.76))
+        for fx, fy in ((0.32, 0.28), (0.54, 0.47), (0.76, 0.66)):
+            path.addEllipse(P(fx, fy), 0.075 * w, 0.075 * w)
     elif kind == "method":           # 实验步骤列表（方法生成）
         path.addRoundedRect(QtCore.QRectF(x + 0.14 * w, y + 0.08 * h, 0.72 * w, 0.84 * h), 0.10 * w, 0.10 * h)
         for fy in (0.32, 0.52, 0.72):

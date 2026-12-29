@@ -1,6 +1,6 @@
 # 命令行接口（给 AI 助手和脚本调用）
 
-不开界面也能用 ECSuite 的主要功能：看数据、CV 分段、扩散系数、原位 EIS 分段、DRT、EIS 拟合、充放电分析、生成测试方法。计算代码和界面是同一套，同样的设置得到同样的结果。
+不开界面也能用 ECSuite 的主要功能：看数据、CV 分段、扩散系数、原位 EIS 分段、DRT、KK 检验、EIS 拟合、活化能、充放电分析、生成测试方法。计算代码和界面是同一套，同样的设置得到同样的结果。
 
 ## 怎么运行
 
@@ -24,7 +24,7 @@
 - 退出码：0 成功，1 运行出错（文件不存在、输出已存在、参数值不合理等），2 命令写法错误（没有这个命令或选项）。
 - 算不出来的数是 `null`，不会写成 0。
 - 原始数据只读。输出已经存在时报错，不覆盖；确实要覆盖时加 `--overwrite`。
-- `fit`、`cycler`、`diffusion` 不给 `-o` 时只返回结果，不写文件；其他要写文件的命令必须用 `-o` 指定输出文件夹。
+- `fit`、`kk`、`arrhenius`、`cycler`、`diffusion` 不给 `-o` 时只返回结果，不写文件；其他要写文件的命令必须用 `-o` 指定输出文件夹。
 
 每条命令都能用的选项：
 
@@ -49,7 +49,9 @@
 | `eis-split 数据 -o 文件夹` | 原位 EIS 分段，导出 txt 和 DRT 输入文件夹 |
 | `eis-drt 数据 -o 文件夹` | 原位 EIS 分段 + DRT，一次做完 |
 | `drt 文件夹 -o 文件夹` | 对文件夹里的三列阻抗数据批量算 DRT |
-| `fit 数据... [-o 文件夹]` | EIS 等效电路拟合 |
+| `kk 数据... [-o 文件夹]` | KK 检验：看阻抗数据自身是否一致，只标记，不删点 |
+| `fit 数据... [-o 文件夹]` | EIS 等效电路拟合；加 `--check` 同时做 KK 检验，并和 DRT 峰面积对照 |
+| `arrhenius --t ... --r ... [-o 文件夹]` | 由不同温度下的电阻求活化能 |
 | `cycler 文件... [-o 文件夹]` | 蓝电 `.cex`、新威 `.ndax / .nda` 充放电分析 |
 | `method insitu\|cv\|battery -o 文件夹` | 生成辰华、东华、新威、蓝电的测试方法文件 |
 
@@ -96,6 +98,19 @@ ecsuite-cli.exe fit "D:\data\insitu.xlsx" --circuit double_wo --select 1-3
 ecsuite-cli.exe fit "D:\data\insitu.xlsx" --circuit double_wo -o "D:\out"
 ```
 
+先检查数据，再拟合并和 DRT 对照（`result.spectra[].kk`、`result.spectra[].drt_compare`）：
+
+```
+ecsuite-cli.exe kk "D:\data\insitu.xlsx"
+ecsuite-cli.exe fit "D:\data\insitu.xlsx" --circuit double_wo --check -o "D:\out"
+```
+
+活化能：温度用 °C，每组电阻写一个 `--r`，个数和温度一样多：
+
+```
+ecsuite-cli.exe arrhenius --t 5 15 25 35 45 --r 90 48 27 16 10 --r 12 9 7 5.5 4.4 --names Rct Rsei -o "D:\out"
+```
+
 充放电分析，手动给质量（mg）和电极面积（cm²），并返回逐圈的表（圈数多时 JSON 会很长，只看概况就去掉 `--per-cycle`）：
 
 ```
@@ -121,6 +136,9 @@ ecsuite-cli.exe method battery --instrument neware --params rate.json -o "D:\out
 ## 看结果时要注意
 
 - **EIS 拟合**：顶层的 `warnings` 只说有几条谱要注意，每条谱都要看 `status` 和 `warnings`。电阻看 `resistances`，里面的 `f_c`（特征频率）和 `C_eff`（Hsu–Mansfeld 公式）就是这个电阻所在的弧的；`params`、`derived` 按电路里的位置编号。Rsei、Rct 是在每条谱内部按频率排的名字，相邻电位之间突然变化时先比较 `f_c`，差很多就不是同一个过程。
+- **KK 检验**：`level` 有三种：未发现问题、低频要小心（扩散没测完整或缓慢变化，分不开）、残差偏大。10% 左右的缓慢变化查不出来，“未发现问题”不能说成数据一定可靠。
+- **和 DRT 对照**：`相差 (%)` 为 `null` 表示这条弧无法核对，不是一致。顶层 `warnings` 里出现名称跳变时，要先按提示调整 Rsei、Rct 再画趋势。
+- **活化能**：结果要连同 `form`（1/R 或 T/R）一起报告，两种写法差约 2.5 kJ/mol。
 - **充放电分析**：文件里没有质量时只能算 mAh，用 `--mass-mg` 给出质量。
 - **测试方法**：生成的程序首次使用，请在仪器电脑上逐步核对后再启动。
 - **DRT**：用 DRT 结果发表时要引用 pyDRTtools 的文献，见[教程](tutorial.md#引用)。

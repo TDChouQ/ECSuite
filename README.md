@@ -22,8 +22,9 @@
 | CV 分段导出 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华（单/多扫速 `.txt` 合并）循环伏安数据，按 Segment 拆分导出、出图并汇总峰电流（`segment_extrema.xlsx`）；可手动选圈，画不同扫速 CV 的热图，算扣基线的峰电流、b 值和电容贡献（均含 Origin 脚本） |
 | 扩散系数计算 | Randles–Ševčík 方程，对 i_p 与 √v 线性拟合，由阳极峰、阴极峰分别计算 D |
 | 原位 EIS 分段 | 读取东华（`.xlsx/.xls/.txt/.csv`）或辰华 EIS 数据文件夹，按电位分为 initial / charge / discharge，导出 txt 和 `summary.csv`；充电、放电分几次测的数据可以按顺序合并成一套再处理 |
-| DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图 |
-| EIS 拟合 | 等效电路 CNLS 拟合：锂电常用模板（单弧 / 双弧 / 有限扩散 / 带电感等）、自动识别单双弧，或自定义 CDC；自动 / 手动分界点估初值；批量拟合整个原位序列并画参数趋势；导出参数汇总（xlsx / txt）、拟合曲线与图，可选 Origin 脚本 |
+| DRT 分析 | 基于 pyDRTtools 的 Simple Run（Tikhonov 正则化），批量计算 DRT，输出数据、DRT 图、Nyquist 图，以及每个峰的位置和面积（电阻） |
+| EIS 拟合 | 等效电路 CNLS 拟合：锂电常用模板（单弧 / 双弧 / 有限扩散 / 带电感等）、自动识别单双弧，或自定义 CDC；自动 / 手动分界点估初值；批量拟合整个原位序列并画参数趋势；导出参数汇总（xlsx / txt）、拟合曲线与图，可选 Origin 脚本；可以做 KK 检验，并把弧电阻和 DRT 峰面积对照 |
+| 活化能 | 由不同温度下的电阻按 Arrhenius 公式求表观活化能，给出误差和置信区间；可接收 EIS 拟合的结果 |
 
 **电池测试仪**（蓝电 LAND、新威 Neware）
 
@@ -126,7 +127,7 @@ python -m pytest tests
 |---|---|
 | `main.py` | 程序入口（界面） |
 | `ecsuite/cli.py`、`cli_main.py` | 命令行接口，只调用 `ecsuite/core/`，不导入界面 |
-| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
+| `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`eis_check.py`（KK 检验）、`drt_peaks.py`（DRT 峰）、`eis_crosscheck.py`（和拟合对照）、`arrhenius.py`（活化能）、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
 | `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动；版本见 `pyDRTtools/UPSTREAM.md`） |

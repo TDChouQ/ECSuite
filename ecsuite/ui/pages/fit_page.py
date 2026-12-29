@@ -5,7 +5,7 @@ EIS 等效电路拟合页（Spec 第 6 节）。
 布局：
 - 左栏（约 380 px，可独立滚动）：数据导入与谱列表、电路模板 / 自定义 CDC、拟合设置、
   分界点（自动/手动）、参数表与诊断提示（警告/提示/RMS 残差%）、拟合/批量/导出按钮
-- 右栏（标签页）：谱图（Nyquist + Bode + 残差，可拖动分界点）、参数趋势（点击跳转）、日志
+- 右栏（标签页）：谱图（Nyquist + Bode + 残差，可拖动分界点）、参数趋势（点击跳转）、核对（KK、DRT）、日志
 - 联动：支持接收原位 EIS 分段页送入的 DRT 输入文件夹（receive_link）
 """
 from __future__ import annotations
@@ -28,6 +28,7 @@ from ...core.eisfit.export import export_results
 from ...core.eisfit.fit import AUTO_CANDIDATES, AUTO_W_FALLBACK, FitResult, _build_mask, fit_spectrum
 from ...core.eisfit.guess import ArcSplit, detect_arcs, initial_guess
 from .. import theme
+from ..fit_check import CheckTab
 from ..fit_plot import SpectrumPlotCanvas, TrendPlotCanvas
 from ..widgets import (
     Banner,
@@ -106,6 +107,7 @@ class FitPage(Page):
     """等效电路拟合页面。"""
 
     back_to_eis = QtCore.pyqtSignal()
+    send_to_arrhenius = QtCore.pyqtSignal(dict)
 
     def __init__(self, settings: QtCore.QSettings):
         super().__init__(
@@ -114,11 +116,13 @@ class FitPage(Page):
         )
         self.settings = settings
         self.worker: Optional[FuncWorker] = None
-        self._worker_mode: str = ""  # "single" | "batch" | "export"
+        self._worker_mode: str = ""  # "single" | "batch" | "export" | "check"
         self.last_zip: Optional[str] = None
 
         self.spectra: list[Spectrum] = []
         self.results: list[Optional[FitResult]] = []
+        self.kk: Optional[list] = None          # KK 检验结果，和 spectra 等长
+        self.drt_cmp: Optional[Any] = None      # 和 DRT 对照的结果（eis_crosscheck.DRTCompare）
         self.overrides: dict[int, dict[str, Any]] = {}
         self._auto_splits: dict[int, ArcSplit] = {}
         self._current_pos: int = -1
@@ -205,6 +209,9 @@ class FitPage(Page):
         self._trend_checks_lay.setSpacing(10)
         trend_head.addLayout(self._trend_checks_lay)
         trend_head.addStretch(1)
+        self.bt_to_arr = button("求活化能 →", "link", on_click=self.send_arrhenius,
+                                tip="把各条谱的弧电阻送到“活化能”页，适合同一电池在不同温度下测的谱")
+        trend_head.addWidget(self.bt_to_arr)
         self._trend_checks: dict[str, QtWidgets.QCheckBox] = {}
         tl.addLayout(trend_head)
         self.trend_plot = TrendPlotCanvas()
@@ -212,7 +219,14 @@ class FitPage(Page):
         tl.addWidget(self.trend_plot, 1)
         self.tabs.addTab(trend_tab, "参数趋势")
 
-        # Tab 2：日志（沿用 log_card）
+        # Tab 2：核对（KK 检验、和 DRT 对照）
+        self.check_tab = CheckTab()
+        self.check_tab.run_kk.connect(self.run_kk)
+        self.check_tab.run_drt.connect(self.run_drt_compare)
+        self.check_tab.selected.connect(self._select_spectrum)
+        self.tabs.addTab(self.check_tab, "核对")
+
+        # Tab 3：日志（沿用 log_card）
         log_tab = QtWidgets.QWidget()
         ll = QtWidgets.QVBoxLayout(log_tab)
         ll.setContentsMargins(8, 8, 8, 8)
@@ -246,6 +260,9 @@ class FitPage(Page):
             self.bt_fit_one,
             self.bt_export,
             self.sw_origin,
+            self.bt_to_arr,
+            self.check_tab.bt_kk,
+            self.check_tab.bt_drt,
         ]
 
         self._load_settings()
@@ -595,6 +612,7 @@ class FitPage(Page):
             else:
                 self._source_name = Path(paths[0]).parent.name or "EIS"
             self.link_banner.hide()
+            self._set_check(None, None)
         else:
             max_idx = max(
                 (s.index if s.index > 0 else i for i, s in enumerate(self.spectra, start=1)),
@@ -606,6 +624,7 @@ class FitPage(Page):
             start_idx = len(self.spectra)
             self.spectra.extend(loaded)
             self.results.extend([None] * len(loaded))
+            self._set_check(None, self.drt_cmp)
             self._last_import_sources.extend(str(p) for p in paths)
 
         self.banner.hide()
@@ -646,6 +665,7 @@ class FitPage(Page):
             return
         self.spectra.pop(pos)
         self.results.pop(pos)
+        kk = None if self.kk is None else self.kk[:pos] + self.kk[pos + 1:]
         # 重映射 overrides 与 auto_splits 下标
         new_ov: dict[int, dict[str, Any]] = {}
         for k, v in self.overrides.items():
@@ -660,6 +680,7 @@ class FitPage(Page):
             self._select_spectrum(min(pos, len(self.spectra) - 1))
         else:
             self._select_spectrum(-1)
+        self._set_check(kk, None)
         self._rebuild_trend_controls()
         self._sync_action_buttons()
 
@@ -675,6 +696,7 @@ class FitPage(Page):
         self.banner.hide()
         self._refresh_spectra_table()
         self._select_spectrum(-1)
+        self._set_check(None, None)
         self._rebuild_trend_controls()
         self._sync_action_buttons()
 
@@ -695,6 +717,7 @@ class FitPage(Page):
                 for sp in self.spectra:
                     sp.z = sp.z.real - 1j * sp.z.imag
             self.results = [None] * len(self.spectra)
+            self._set_check(None, None)
             self._auto_splits.clear()
             self._refresh_spectra_table()
             self._refresh_current_view()
@@ -935,6 +958,7 @@ class FitPage(Page):
 
     def _refresh_current_view(self) -> None:
         pos = self._current_pos
+        self.check_tab.set_current(pos)
         if not (0 <= pos < len(self.spectra)):
             self._rebuild_split_controls([], False)
             self._populate_param_table(None, {}, {}, None)
@@ -1384,8 +1408,11 @@ class FitPage(Page):
         self.bt_use_fit.setEnabled(has_sel and cur_res is not None and cur_res.status != "失败" and not busy)
         self.bt_fit_one.setEnabled(has_sel and not busy)
         self.bt_export.setEnabled(has_any_result and not busy)
+        self.bt_to_arr.setEnabled(has_any_result and not busy)
+        self.check_tab.bt_kk.setEnabled(has_data and not busy)
+        self.check_tab.bt_drt.setEnabled(has_any_result and not busy)
 
-        if busy and self._worker_mode == "batch":
+        if busy and self._worker_mode in ("batch", "check"):
             self.bt_fit_batch.setEnabled(True)
             self.bt_fit_batch.setText("停止")
             set_kind(self.bt_fit_batch, "danger")
@@ -1405,7 +1432,7 @@ class FitPage(Page):
     def _start_worker(self, job, on_done, mode: str, status_msg: str) -> None:
         self._worker_mode = mode
         self.banner.hide()
-        self.pbar.setRange(0, 0 if mode != "batch" else max(len(self.spectra), 1))
+        self.pbar.setRange(0, 0 if mode not in ("batch", "check") else max(len(self.spectra), 1))
         self.pbar.setValue(0)
         self.lb_prog.setText("")
         self._set_controls_enabled(False)
@@ -1424,7 +1451,7 @@ class FitPage(Page):
         self.pbar.setRange(0, max(total, 1))
         self.pbar.setValue(done)
         self.lb_prog.setText(f"{done} / {total}")
-        self.status.emit(f"EIS 拟合：批量拟合 {done} / {total}")
+        self.status.emit(f"EIS 拟合：{'核对' if self._worker_mode == 'check' else '批量拟合'} {done} / {total}")
 
     def _on_worker_error(self, msg: str) -> None:
         self.pbar.setRange(0, 1)
@@ -1489,6 +1516,7 @@ class FitPage(Page):
         self.pbar.setValue(1)
         if 0 <= pos < len(self.results):
             self.results[pos] = res
+        self._set_check(self.kk, None)
         self._refresh_spectra_table()
         if pos == self._current_pos:
             self._refresh_current_view()
@@ -1499,7 +1527,7 @@ class FitPage(Page):
     def fit_batch_or_stop(self) -> None:
         """启动全部谱批量拟合；运行中点击则停止。"""
         if self.is_running():
-            if self._worker_mode == "batch" and self.worker is not None:
+            if self._worker_mode in ("batch", "check") and self.worker is not None:
                 self.worker.stop()
                 self.bt_fit_batch.setEnabled(False)
                 self.bt_fit_batch.setText("正在停止…")
@@ -1515,6 +1543,7 @@ class FitPage(Page):
         self._save_settings()
         # 启动新一轮批量前先清掉旧结果，避免中途停止或出错时留下上一轮的结果
         self.results = [None] * len(self.spectra)
+        self._set_check(self.kk, None)
         self._refresh_spectra_table()
         self._refresh_current_view()
         self._rebuild_trend_controls()
@@ -1571,6 +1600,70 @@ class FitPage(Page):
             self.status.emit("EIS 拟合：" + msg)
             self.notify.emit("EIS 批量拟合完成", msg, n_fail == 0)
             self.banner.show_message(f"<b>批量拟合完成</b>：{msg}。", "success" if n_fail == 0 else "warn")
+
+    # ================================================================== 核对：KK 检验、和 DRT 对照
+    def _set_check(self, kk, drt_cmp) -> None:
+        """更新核对结果。谱变了两项都作废，只有拟合结果变了时 KK 仍然有效。"""
+        self.kk, self.drt_cmp = kk, drt_cmp
+        self.check_tab.set_data(self.spectra, kk, drt_cmp, self._current_pos)
+
+    def run_kk(self) -> None:
+        if self.is_running() or not self.spectra:
+            return
+        spectra = list(self.spectra)
+
+        def job(log, progress, should_stop):
+            from ...core.eis_check import check_spectra
+            return check_spectra(spectra, log=log, progress=progress, should_stop=should_stop)
+
+        self._start_worker(job, self._on_kk_done, "check", "EIS 拟合：正在检查数据…")
+
+    def _on_kk_done(self, res: list) -> None:
+        self._set_check(res, self.drt_cmp)
+        n = sum(1 for r in res if r is not None and not isinstance(r, str) and r.level != "未发现问题")
+        self.status.emit(f"EIS 拟合：KK 检验完成，{n} 条谱需要注意" if n else "EIS 拟合：KK 检验完成，未发现问题")
+
+    def run_drt_compare(self) -> None:
+        if self.is_running():
+            return
+        if not any(r is not None and r.status != "失败" for r in self.results):
+            return Msg.warn(self, "请先拟合，再和 DRT 对照。")
+        spectra, results = list(self.spectra), list(self.results)
+
+        def job(log, progress, should_stop):
+            from ...core.eis_crosscheck import compare_with_drt
+            return compare_with_drt(spectra, results, log=log, progress=progress, should_stop=should_stop)
+
+        self._start_worker(job, self._on_drt_compare_done, "check", "EIS 拟合：正在算 DRT 并对照…")
+
+    def _on_drt_compare_done(self, cmp) -> None:
+        self._set_check(self.kk, cmp)
+        self.pbar.setValue(self.pbar.maximum())
+        self.status.emit(f"EIS 拟合：已和 DRT 对照 {len(cmp.tables)} 条谱")
+
+    def send_arrhenius(self) -> None:
+        """把拟合成功的弧电阻送到“活化能”页；温度从谱名、分组名或来源文件名里认。"""
+        from ...core.arrhenius import temperature_from_name
+        rows = [(s, r) for s, r in zip(self.spectra, self.results) if r is not None and r.status != "失败"]
+        if not rows:
+            return Msg.warn(self, "请先拟合。")
+        names: list[str] = []
+        for _, r in rows:
+            for arc in r.circuit.arcs:
+                n = r.aliases.get(arc.resistor.param_names[0], arc.resistor.param_names[0])
+                if n not in names:
+                    names.append(n)
+        names.sort(key=lambda n: _ALIAS_ORDER.index(n) if n in _ALIAS_ORDER else 99)
+        value = lambda r, n: next((r.params[p] for p in r.circuit.param_names
+                                   if p in r.params and r.aliases.get(p, p) == n), None)
+        temps = []
+        for s, _ in rows:
+            t = temperature_from_name(s.name)
+            temps.append(temperature_from_name(s.group) if t is None and s.group else t)
+        self.send_to_arrhenius.emit(dict(
+            temps=temps, names=[s.name for s, _ in rows],
+            columns={n: [value(r, n) for _, r in rows] for n in names},
+        ))
 
     def _result_matches_current_settings(self, res: FitResult) -> bool:
         """判断单条拟合结果的电路模板、权重、频率范围和排除感抗点是否与当前界面一致。"""
@@ -1657,6 +1750,9 @@ class FitPage(Page):
         results_out = [r for _, r in pairs]
         self._export_mismatches = self.count_setting_mismatches(results_out)
         src_name = self._source_name
+        check = None
+        if self.kk is not None or self.drt_cmp is not None:
+            check = dict(spectra=list(self.spectra), kk=self.kk, cmp=self.drt_cmp)
 
         def job(log, progress, should_stop):
             p = export_results(
@@ -1667,6 +1763,7 @@ class FitPage(Page):
                 origin=want_origin,
                 log=log,
                 source_name=src_name,
+                check=check,
             )
             return str(p)
 
@@ -1698,6 +1795,7 @@ class FitPage(Page):
     def theme_changed(self) -> None:
         self.spec_plot.redraw()
         self.trend_plot.redraw()
+        self.check_tab.theme_changed()
         self._refresh_spectra_table()
         if 0 <= self._current_pos < len(self.results):
             self._update_diagnostics(self.results[self._current_pos])

@@ -133,6 +133,18 @@ def _selftest_fit(tmp, lines):
     need = ["参数汇总.xlsx", "origin/EIS_Fit_Origin.py"]
     missing = [n for n in need if not any(x.endswith(n) for x in names)]
     ok = res.status != "失败" and max(dev.values()) < 0.03 and not missing
+    # KK 检验、和 DRT 对照、活化能
+    from ecsuite.core import arrhenius, eis_check, eis_crosscheck
+    kk = eis_check.check_spectra([spec])
+    cmp = eis_crosscheck.compare_with_drt([spec], [res])
+    files = eis_crosscheck.write_check(os.path.join(tmp, "check"), [spec], kk, cmp)
+    t = np.array([5.0, 25.0, 45.0])
+    q = arrhenius.fit_arrhenius(t, np.exp(50e3 / arrhenius.GAS / (t + 273.15) - 15))
+    files += arrhenius.export(os.path.join(tmp, "ea.xlsx"), [q])
+    check_ok = (isinstance(kk[0], eis_check.KKResult) and len(cmp.tables.get(0, [])) == 2 and abs(q.ea - 50) < 1e-6
+                and len(files) >= 4 and all(os.path.getsize(p) > 0 for p in files))
+    lines.append(f"check={'ok' if check_ok else 'failed'} (kk={kk[0].level}, files={len(files)})")
+    ok = ok and check_ok
     lines.append(f"fit={'ok' if ok else 'failed'} (status={res.status}, rms={res.rms_pct:.2f}%, "
                  + ", ".join(f"{k} 偏差 {v * 100:.2f}%" for k, v in dev.items())
                  + f", files={len(names)}, missing={missing})")

@@ -12,6 +12,7 @@ from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain
 from .widgets import NavButton, LinkHint, Msg, button
 from .update_check import UpdateChecker
 from .workers import DrtLoader
+from .pages.arrhenius_page import ArrheniusPage
 from .pages.battery_method_page import BatteryMethodPage
 from .pages.cv_page import CVPage
 from .pages.cycler_page import TABS as CYCLER_TABS, VIEW_ICONS as CYCLER_ICONS, VIEW_KEYS as CYCLER_VIEWS, CyclerPage
@@ -50,12 +51,13 @@ LICENSE_TEXT = (
 
 
 class MainWindow(QtWidgets.QWidget):
-    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit", "bmethod", "cycler")
+    PAGES = ("method", "cv", "diffusion", "eis", "drt", "fit", "arrhenius", "bmethod", "cycler")
     instrument_changed = QtCore.pyqtSignal(str)
 
     # 两组页面：电化学工作站 / 电池测试仪。充放电分析页的各个视图在侧边栏里各占一项，
     # 键写成 "cycler/<视图>"（见 cycler_page.VIEW_KEYS）；show_page("cycler") 打开它当前的视图。
-    DOMAIN_PAGES = {"ec": ("method", "cv", "diffusion", "eis", "drt", "fit"), "battery": ("bmethod", "cycler")}
+    DOMAIN_PAGES = {"ec": ("method", "cv", "diffusion", "eis", "drt", "fit", "arrhenius"),
+                    "battery": ("bmethod", "cycler")}
     DOMAIN_HOME = {"ec": "eis", "battery": "cycler"}
 
     def __init__(self, settings=None, instrument=None, domain=None, battery=None):
@@ -89,6 +91,7 @@ class MainWindow(QtWidgets.QWidget):
         self.method_page = MethodPage(self.settings, instrument=self._instrument)
         self.drt_page = DRTPage(self.settings)
         self.fit_page = FitPage(self.settings)
+        self.arr_page = ArrheniusPage(self.settings)
         self.cycler_page = CyclerPage(self.settings, instrument=self._battery)
         view = self.settings.value("ui/cycler_view", "")
         if view in CYCLER_VIEWS:
@@ -99,7 +102,7 @@ class MainWindow(QtWidgets.QWidget):
         self.eis_page = EISPage(self.settings, self.drt_page.params_with_summary, self.drt_page.want_origin,
                                 instrument=self._instrument)
         self.pages = dict(method=self.method_page, cv=self.cv_page, diffusion=self.diff_page,
-                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page, bmethod=self.bmethod_page,
+                          eis=self.eis_page, drt=self.drt_page, fit=self.fit_page, arrhenius=self.arr_page, bmethod=self.bmethod_page,
                           cycler=self.cycler_page)
 
         # ---------------- 侧边栏
@@ -191,6 +194,7 @@ class MainWindow(QtWidgets.QWidget):
         box_lay["ec"].addWidget(LinkHint())
         nav("ec", "drt", "DRT 分析", "drt")
         nav("ec", "fit", "EIS 拟合", "fit")
+        nav("ec", "arrhenius", "活化能", "arrhenius")
         section("battery", "实验方法", gap=False)
         nav("battery", "bmethod", "方法生成器", "method")
         section("battery", "充放电分析")
@@ -241,6 +245,8 @@ class MainWindow(QtWidgets.QWidget):
         self.eis_page.request_switch_instrument.connect(self.set_instrument)
         self.drt_page.back_to_eis.connect(lambda: self.show_page("eis"))
         self.fit_page.back_to_eis.connect(lambda: self.show_page("eis"))
+        self.fit_page.send_to_arrhenius.connect(self._fit_to_arrhenius)
+        self.arr_page.back_to_fit.connect(lambda: self.show_page("fit"))
         self.drt_page.params_changed.connect(self.eis_page.refresh_params_summary)
         self.cycler_page.view_changed.connect(self._on_cycler_view)
 
@@ -384,6 +390,10 @@ class MainWindow(QtWidgets.QWidget):
     def _eis_to_fit(self, info):
         self.fit_page.receive_link(info)
         self.show_page("fit")
+
+    def _fit_to_arrhenius(self, info):
+        self.arr_page.receive_fit(info)
+        self.show_page("arrhenius")
 
     def _drt_loaded(self, core):
         self.drt_page.set_core(core)

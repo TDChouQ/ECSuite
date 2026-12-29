@@ -139,7 +139,9 @@ _COMMAND_EXAMPLES: dict[str, str] = {
     "eis-split": "python -m ecsuite eis-split insitu.xlsx -o out_dir --initial 2",
     "eis-drt": "python -m ecsuite eis-drt insitu.xlsx -o out_dir --initial 2 --set lambda_reg=0.001",
     "drt": "python -m ecsuite drt drt_input_dir -o out_dir --set induct_idx=1",
-    "fit": "python -m ecsuite fit spectra.txt --circuit auto -o out_dir",
+    "kk": "python -m ecsuite kk spectra.txt -o out_dir",
+    "fit": "python -m ecsuite fit spectra.txt --circuit auto --check -o out_dir",
+    "arrhenius": "python -m ecsuite arrhenius --t 5 15 25 35 45 --r 90 48 27 16 10 --names Rct -o out_dir",
     "cycler": "python -m ecsuite cycler cell.cex --mass-mg 1.5 --cycles 1,2,3 -o out_dir",
     "method": "python -m ecsuite method insitu --instrument chi --params params.json -o out_dir",
 }
@@ -1442,6 +1444,95 @@ def _build_fit_resistances(res) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _load_selected(args, inputs, log):
+    """读入阻抗谱，按 --select 挑选。"""
+    from .core.eisfit.data import load_spectra
+
+    spectra = load_spectra([str(p) for p in inputs], log=log, zim_sign=args.zim_sign, initial_count=args.initial)
+    if args.select is None:
+        return spectra
+    wanted = _parse_select_indices(args.select)
+    avail = {sp.index for sp in spectra}
+    missing = [k for k in wanted if k not in avail]
+    if missing:
+        raise _CLIError(
+            "InvalidSelection",
+            f"--select 中以下序号不存在：{missing}。可选序号范围：{sorted(avail)}",
+            exit_code=1,
+        )
+    return [sp for sp in spectra if sp.index in set(wanted)]
+
+
+def _source_name(inputs) -> str:
+    """来源名规则与 ui/pages/fit_page.py 一致。"""
+    if len(inputs) == 1:
+        return inputs[0].name if inputs[0].is_dir() else inputs[0].stem
+    return inputs[0].parent.name or "EIS"
+
+
+def _kk_json(r) -> dict[str, Any]:
+    if r is None or isinstance(r, str):
+        return {"level": None, "message": r or "没有检验"}
+    return {
+        "level": r.level,
+        "message": r.describe(),
+        "max_strict_pct": r.max_strict,
+        "max_relaxed_pct": r.max_relaxed,
+        "flagged_freqs": [float(x) for x in r.flagged_freqs()],
+    }
+
+
+def _cmd_kk(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
+    inputs = [_require_exists(p) for p in args.paths]
+    if not (math.isfinite(args.limit) and args.limit > 0):
+        raise _CLIError("InvalidArgs", f"--limit 必须大于 0：{args.limit}", exit_code=2)
+    out_dir = Path(os.path.abspath(args.output)) / f"{_source_name(inputs)}_KK" if args.output else None
+    targets = [out_dir / n for n in ("数据核对.xlsx", "KK_overview.png")] if out_dir else []
+    _check_outputs_safe(targets, inputs, overwrite=overwrite, json_file=json_file)
+
+    from .core import eis_check, eis_crosscheck
+
+    spectra = _load_selected(args, inputs, log)
+    res = eis_check.check_spectra(spectra, args.limit, log=log)
+    outputs = [str(Path(p).resolve()) for p in eis_crosscheck.write_check(out_dir, spectra, res)] if out_dir else []
+    levels: dict[str, int] = {}
+    items = []
+    for sp, r in zip(spectra, res):
+        j = _kk_json(r)
+        levels[j["level"] or "没有检验"] = levels.get(j["level"] or "没有检验", 0) + 1
+        items.append({"index": int(sp.index), "name": sp.name, "group": sp.group, "voltage": sp.voltage, **j})
+    warnings = [f"第 {it['index']} 条谱 {it['level'] or '没有检验'}：{it['message']}"
+                for it in items if it["level"] != eis_check.OK]
+    return {"limit_pct": args.limit, "levels": levels, "spectra": items}, outputs, warnings
+
+
+def _cmd_arrhenius(args, *, overwrite: bool, json_file: Optional[Path], **_):
+    from .core import arrhenius
+
+    out = Path(os.path.abspath(args.output)) / "活化能.xlsx" if args.output else None
+    _check_outputs_safe([out, out.with_suffix(".png")] if out else [], [], overwrite=overwrite, json_file=json_file)
+    results = []
+    for k, r in enumerate(args.r, 1):
+        name = args.names[k - 1] if args.names and k <= len(args.names) else (f"R{k}" if len(args.r) > 1 else "R")
+        try:
+            results.append(arrhenius.fit_arrhenius(args.t, r, name, args.form))
+        except ValueError as exc:
+            raise _CLIError("InvalidInput", str(exc), exit_code=1)
+    outputs = []
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        outputs = [str(Path(p).resolve()) for p in arrhenius.export(str(out), results)]
+    result = {
+        "form": args.form,
+        "results": [
+            {"name": q.name, "Ea_kJ_mol": q.ea, "stderr_kJ_mol": q.ea_se, "ci95_kJ_mol": q.ea_ci95,
+             "ln_A": q.ln_a, "r2": q.r2, "n": len(q.t_c)}
+            for q in results
+        ],
+    }
+    return result, outputs, [f"{q.name}：{w}" for q in results for w in q.warnings]
+
+
 def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
     inputs = [_require_exists(p) for p in args.paths]
 
@@ -1494,12 +1585,7 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
     excl_map = {"auto": None, "yes": True, "no": False}
     exclude_inductive = excl_map[args.exclude_inductive]
 
-    # 来源名规则与 ui/pages/fit_page.py 一致
-    if len(inputs) == 1:
-        p0 = inputs[0]
-        src_name = p0.name if p0.is_dir() else p0.stem
-    else:
-        src_name = inputs[0].parent.name or "EIS"
+    src_name = _source_name(inputs)
 
     out_zip: Optional[Path] = None
     if args.output:
@@ -1508,26 +1594,8 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
     _check_outputs_safe([out_zip] if out_zip else [], inputs, overwrite=overwrite, json_file=json_file)
 
     from .core.eisfit.batch import FitSettings, run_batch
-    from .core.eisfit.data import load_spectra
 
-    spectra = load_spectra(
-        [str(p) for p in inputs],
-        log=log,
-        zim_sign=args.zim_sign,
-        initial_count=args.initial,
-    )
-    if args.select is not None:
-        wanted = _parse_select_indices(args.select)
-        avail = {sp.index for sp in spectra}
-        missing = [k for k in wanted if k not in avail]
-        if missing:
-            raise _CLIError(
-                "InvalidSelection",
-                f"--select 中以下序号不存在：{missing}。可选序号范围：{sorted(avail)}",
-                exit_code=1,
-            )
-        wanted_set = set(wanted)
-        spectra = [sp for sp in spectra if sp.index in wanted_set]
+    spectra = _load_selected(args, inputs, log)
 
     overrides = None
     if fixed_map or init_map:
@@ -1546,6 +1614,14 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
         circuit_label=circuit_label,
     )
     results = run_batch(spectra, circuit_arg, settings=settings, overrides=overrides, log=log)
+
+    check = None
+    if args.check:
+        from .core import eis_check, eis_crosscheck
+
+        kk = eis_check.check_spectra(spectra, log=log)
+        cmp = eis_crosscheck.compare_with_drt(spectra, results, log=log)
+        check = dict(spectra=spectra, kk=kk, cmp=cmp)
 
     items = []
     status_counts = {"成功": 0, "警告": 0, "失败": 0}
@@ -1577,6 +1653,10 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
             "warnings": list(res.warnings),
             "notes": list(res.notes),
         })
+        if check:
+            i = len(items) - 1
+            items[-1]["kk"] = _kk_json(check["kk"][i])
+            items[-1]["drt_compare"] = check["cmp"].tables.get(i, [])
 
     outputs: list[str] = []
     if out_zip is not None:
@@ -1590,6 +1670,7 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
             origin=not args.no_origin,
             log=log,
             source_name=src_name,
+            check=check,
         )
         outputs.append(str(Path(exported).resolve()))
 
@@ -1609,6 +1690,14 @@ def _cmd_fit(args, *, overwrite: bool, json_file: Optional[Path], log, **_):
         )
     n_warn = sum(1 for it in items if it["warnings"] or it["status"] != "成功")
     warnings = []
+    if check:
+        warnings += check["cmp"].jump_texts(spectra)
+        n_bad = sum(1 for it in items if it["kk"]["level"] != "未发现问题")
+        n_off = sum(1 for it in items if any(row["说明"].startswith("相差超过") for row in it["drt_compare"]))
+        if n_bad:
+            warnings.append(f"{n_bad} 条谱没有通过 KK 检验或没有检验，看 result.spectra[].kk。")
+        if n_off:
+            warnings.append(f"{n_off} 条谱里有弧的电阻和 DRT 峰面积相差较大，看 result.spectra[].drt_compare。")
     if n_warn:
         warnings.append(
             f"{len(items)} 条谱里有 {n_warn} 条带警告或拟合失败，逐条看 result.spectra[].status 和 result.spectra[].warnings。"
@@ -2042,6 +2131,11 @@ def _build_parser() -> tuple[_JsonArgumentParser, dict[str, argparse.ArgumentPar
     p_drt.add_argument("--no-origin", action="store_true", help="不输出 Origin 脚本")
     p_drt.add_argument("--recursive", action="store_true", help="递归处理子文件夹")
 
+    p_kk = add_cmd("kk", "Kramers-Kronig 检验：检查阻抗数据自身是否一致（只标记，不删点）")
+    p_kk.add_argument("paths", nargs="+", help="EIS 文件或文件夹")
+    p_kk.add_argument("-o", "--output", default=None, help="可选：输出文件夹（Excel 和总览图写进其中的 <来源名>_KK）")
+    p_kk.add_argument("--limit", type=float, default=2.0, help="残差限值，百分数（默认 2，经验值）")
+
     p_fit = add_cmd("fit", "等效电路批量拟合")
     p_fit.add_argument("paths", nargs="+", help="EIS 文件或文件夹")
     p_fit.add_argument("-o", "--output", default=None, help="可选：导出结果 ZIP 的输出文件夹")
@@ -2055,12 +2149,22 @@ def _build_parser() -> tuple[_JsonArgumentParser, dict[str, argparse.ArgumentPar
         default="auto",
         help="是否排除高频感抗点（Z'' > 0）",
     )
-    p_fit.add_argument("--zim-sign", choices=("auto", "keep", "flip"), default="auto", help="虚部符号处理")
-    p_fit.add_argument("--initial", type=int, default=2, help="东华原位 EIS 初始段数（默认 2）")
-    p_fit.add_argument("--select", default=None, help="只拟合指定序号，如 1-5,8")
+    for p in (p_kk, p_fit):
+        p.add_argument("--zim-sign", choices=("auto", "keep", "flip"), default="auto", help="虚部符号处理")
+        p.add_argument("--initial", type=int, default=2, help="东华原位 EIS 初始段数（默认 2）")
+        p.add_argument("--select", default=None, help="只处理指定序号，如 1-5,8")
+    p_fit.add_argument("--check", action="store_true", help="同时做 KK 检验，并把弧电阻和 DRT 峰面积对照")
     p_fit.add_argument("--fix", action="append", metavar="NAME=VAL", help="固定参数（可重复）")
     p_fit.add_argument("--init", action="append", metavar="NAME=VAL", help="设置初值（可重复）")
     p_fit.add_argument("--no-origin", action="store_true", help="不输出 Origin 脚本")
+
+    p_arr = add_cmd("arrhenius", "由不同温度下的电阻求表观活化能（至少 3 个温度）")
+    p_arr.add_argument("--t", nargs="+", type=float, required=True, help="温度列表（°C）")
+    p_arr.add_argument("--r", nargs="+", type=float, action="append", required=True,
+                       help="和温度一一对应的电阻；多个电阻时重复 --r")
+    p_arr.add_argument("--names", nargs="+", default=None, help="各组电阻的名称，如 Rsei Rct")
+    p_arr.add_argument("--form", choices=("1/R", "T/R"), default="1/R", help="ln(1/R) 或 ln(T/R) 对 1/T，默认 1/R")
+    p_arr.add_argument("-o", "--output", default=None, help="可选：输出文件夹（活化能.xlsx 和 .png）")
 
     p_cyc = add_cmd("cycler", "蓝电/新威充放电数据分析")
     p_cyc.add_argument("paths", nargs="+", help="充放电文件（.cex/.ndax/.nda）")
@@ -2108,7 +2212,9 @@ _HANDLERS = {
     "eis-split": _cmd_eis_split,
     "eis-drt": _cmd_eis_drt,
     "drt": _cmd_drt,
+    "kk": _cmd_kk,
     "fit": _cmd_fit,
+    "arrhenius": _cmd_arrhenius,
     "cycler": _cmd_cycler,
     "method": _cmd_method,
 }
