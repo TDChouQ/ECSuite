@@ -172,19 +172,6 @@ def drt_core():
     return drt_core
 
 
-@pytest.mark.parametrize("params", [DRTParams(), DRTParams(induct_idx=2, param_select="GCV")])
-def test_drt_flat_identical_to_original(tmp_path, drt_core, old_drt_core, params):
-    folder = write_spectra(tmp_path / "data", n=2, L=2e-7)
-    old_zip, new_zip = str(tmp_path / "old.zip"), str(tmp_path / "new.zip")
-    old_drt_core.process_folder(str(folder), old_zip, params, log=lambda *_: None)
-    drt_core.process_folder(str(folder), new_zip, params, log=lambda *_: None)
-    a, b = zip_dict(old_zip), zip_dict(new_zip)
-    assert sorted(a) == sorted(b)
-    for name in a:
-        if name.endswith("_DRT.txt") or name.endswith(".png"):
-            assert a[name] == b[name], name
-
-
 def test_drt_recursive_and_summary(tmp_path, drt_core):
     xlsx = make_eis_excel(tmp_path / "insitu.xlsx", n_freq=25)
     segs = eis_split.collect_segments(xlsx, 2, lambda *_: None)[:7]

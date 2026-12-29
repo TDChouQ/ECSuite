@@ -109,6 +109,7 @@ _DRT_PARAM_DOCS: dict[str, str] = {
     "param_select": "正则化参数 lambda 选择方法",
     "lambda_reg": "手动正则化参数 lambda（param_select='custom' 时使用）",
     "rbf_shape": "RBF 形状控制方式",
+    "tau_grid": "基函数中心的 τ 网格：1/(2pi f)=默认；1/f=v1.10.0 及以前的旧网格（和旧结果比较时用）",
     "fwhm": "FWHM 系数或形状因子",
 }
 
@@ -175,17 +176,6 @@ class _JsonArgumentParser(argparse.ArgumentParser):
 
     def error(self, message):
         raise _CLIError("InvalidArgs", message, exit_code=2)
-
-
-def _stub_pydrttools_gui() -> None:
-    """pyDRTtools 的 __init__ 会导入它自带的 PyQt5 界面；命令行用不到，先放两个空模块占位，
-    这样不装 PyQt5 也能算 DRT（ecsuite-cli.exe 里没有 PyQt5）。已经导入过时不动。"""
-    import types
-
-    if "pyDRTtools" in sys.modules:
-        return
-    for name in ("pyDRTtools.GUI", "pyDRTtools.layout"):
-        sys.modules.setdefault(name, types.ModuleType(name))
 
 
 def _reconfigure_stdio() -> None:
@@ -531,6 +521,7 @@ def _drt_params_from_kv(kv_list: Optional[list[str]]):
         "derivative": list(drt_options.DERIVATIVES),
         "param_select": list(drt_options.LAMBDA_METHODS),
         "rbf_shape": list(drt_options.RBF_SHAPES),
+        "tau_grid": list(drt_options.TAU_GRIDS),
     }
     return _apply_dataclass_values(drt_options.DRTParams, values, choices=choices, label="DRTParams")
 
@@ -746,6 +737,7 @@ def _build_full_schema(subparsers_map: dict[str, argparse.ArgumentParser]) -> di
         "derivative": list(drt_options.DERIVATIVES),
         "param_select": list(drt_options.LAMBDA_METHODS),
         "rbf_shape": list(drt_options.RBF_SHAPES),
+        "tau_grid": list(drt_options.TAU_GRIDS),
     }
     gitt_choices = {
         "dEt_method": ["endpoints", "sqrt"],
@@ -2125,7 +2117,6 @@ _HANDLERS = {
 def main(argv: Optional[list[str]] = None) -> int:
     _reconfigure_stdio()
     os.environ["MPLBACKEND"] = "Agg"
-    _stub_pydrttools_gui()
 
     orig_stdout = sys.stdout
     orig_stderr = sys.stderr

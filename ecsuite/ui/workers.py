@@ -37,7 +37,7 @@ class FuncWorker(QtCore.QThread):
 
 
 class DrtLoader(QtCore.QThread):
-    """启动后在后台导入 scipy / sklearn / cvxopt / pyDRTtools，避免窗口打开前长时间白屏。"""
+    """启动后在后台导入 scipy / pyDRTtools，避免窗口打开前长时间白屏。"""
     loaded = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
 

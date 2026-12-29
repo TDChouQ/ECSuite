@@ -1,10 +1,9 @@
 numpy
-scipy
+scipy>=1.16.2
 pandas
 openpyxl
 matplotlib
-scikit-learn
-cvxopt
+threadpoolctl
 PyQt5
 click
 NewareNDA

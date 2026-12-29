@@ -8,7 +8,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
 from ...core.drt_options import (DISCRETIZATIONS, DATA_USED, INDUCTANCE, DERIVATIVES,
-                                 LAMBDA_METHODS, RBF_SHAPES, DRTParams)
+                                 LAMBDA_METHODS, RBF_SHAPES, TAU_GRIDS, TAU_GRID_LABELS, DRTParams)
 from ...core.drt_files import MANIFEST_NAME, list_input_files, default_zip_path
 from ..widgets import (Page, Card, PathEdit, Switch, Banner, LogView, log_card,
                        button, set_kind, muted, Msg, reveal_in_explorer)
@@ -156,6 +156,12 @@ class DRTPage(Page):
         self.ed_lam = QtWidgets.QLineEdit(str(d.lambda_reg))
         self.ed_lam.setValidator(QtGui.QDoubleValidator(0.0, 1e12, 12))
         self.cb_shape = self._combo(RBF_SHAPES, d.rbf_shape)
+        self.cb_tau = QtWidgets.QComboBox()
+        for k in TAU_GRIDS:
+            self.cb_tau.addItem(TAU_GRID_LABELS[k], k)
+        self.cb_tau.setToolTip("计算时基函数中心放在哪些 τ 上，不改变 τ 轴的含义。\n"
+                               "默认网格能覆盖到最高频对应的过程；旧版网格在高频端少约 0.8 个数量级，\n"
+                               "只在要和 v1.10.0 及以前算的结果比较时选。同一批数据请用同一种。")
         self.ed_fwhm = QtWidgets.QLineEdit(str(d.fwhm))
         self.ed_fwhm.setValidator(QtGui.QDoubleValidator(0.0, 1e6, 8))
         self.cb_lam.currentTextChanged.connect(lambda t: self.ed_lam.setEnabled(t == "custom"))
@@ -163,7 +169,8 @@ class DRTPage(Page):
         fields = [("离散方法 (Discretization)", self.cb_disc), ("使用数据 (Data used)", self.cb_data),
                   ("电感处理 (Inductance)", self.cb_ind), ("正则化导数 (Derivative)", self.cb_der),
                   ("λ 选择方法", self.cb_lam), ("λ 数值（custom 时使用）", self.ed_lam),
-                  ("RBF 形状控制", self.cb_shape), ("FWHM / 形状系数", self.ed_fwhm)]
+                  ("RBF 形状控制", self.cb_shape), ("FWHM / 形状系数", self.ed_fwhm),
+                  ("τ 网格", self.cb_tau)]
         for i, (label, w) in enumerate(fields):
             r, c = divmod(i, 2)
             grid.addWidget(QtWidgets.QLabel(label), r, c * 3)
@@ -174,7 +181,8 @@ class DRTPage(Page):
         card.add(grid)
         card.head.addWidget(button("恢复默认参数", "ghost", on_click=self._reset_params))
         self.body.addWidget(card)
-        for w in (self.cb_disc, self.cb_data, self.cb_ind, self.cb_der, self.cb_lam, self.cb_shape):
+        for w in (self.cb_disc, self.cb_data, self.cb_ind, self.cb_der, self.cb_lam, self.cb_shape,
+                  self.cb_tau):
             w.currentIndexChanged.connect(lambda *_: self.params_changed.emit())
         for w in (self.ed_lam, self.ed_fwhm):
             w.textChanged.connect(lambda *_: self.params_changed.emit())
@@ -219,10 +227,10 @@ class DRTPage(Page):
 
         self.log = LogView(min_height=120)
         self.body.addWidget(log_card(self.log), 1)
-        self.log.append("正在加载计算模块（scipy / cvxopt / pyDRTtools），首次启动可能要十几秒…")
+        self.log.append("正在加载计算模块（scipy / pyDRTtools），首次启动可能要十几秒…")
 
         self._inputs = [self.ed_in, self.cb_ext, self.sw_rec, self.group_row, self.cb_disc, self.cb_data,
-                        self.cb_ind, self.cb_der, self.cb_lam, self.ed_lam, self.cb_shape, self.ed_fwhm,
+                        self.cb_ind, self.cb_der, self.cb_lam, self.ed_lam, self.cb_shape, self.ed_fwhm, self.cb_tau,
                         self.ed_zip, self.sw_raw, self.sw_sum, self.sw_origin]
         self._load_settings()
 
@@ -243,6 +251,7 @@ class DRTPage(Page):
         self.ed_lam.setText(str(d.lambda_reg))
         self.cb_shape.setCurrentText(d.rbf_shape)
         self.ed_fwhm.setText(str(d.fwhm))
+        self.cb_tau.setCurrentIndex(max(0, self.cb_tau.findData(d.tau_grid)))
 
     def _reset_params(self):
         self._apply_params(DRTParams())
@@ -257,13 +266,14 @@ class DRTPage(Page):
             discretization=self.cb_disc.currentText(), data_used=self.cb_data.currentText(),
             induct_idx=self.cb_ind.currentIndex(), derivative=self.cb_der.currentText(),
             param_select=self.cb_lam.currentText(), lambda_reg=lam,
-            rbf_shape=self.cb_shape.currentText(), fwhm=fwhm)
+            rbf_shape=self.cb_shape.currentText(), fwhm=fwhm, tau_grid=self.cb_tau.currentData())
 
     def params_with_summary(self):
         p = self.params()
         lam = f"λ = {p.lambda_reg:g}" if p.param_select == "custom" else f"λ 由 {p.param_select} 选取"
         text = (f"{p.discretization} · {p.data_used} · {INDUCTANCE[p.induct_idx]} · {p.derivative} · "
-                f"{lam} · {p.rbf_shape} {p.fwhm:g}")
+                f"{lam} · {p.rbf_shape} {p.fwhm:g}"
+                + (" · 旧版 τ 网格" if p.tau_grid != TAU_GRIDS[0] else ""))
         return p, text
 
     def _load_settings(self):

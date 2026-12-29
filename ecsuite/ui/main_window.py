@@ -9,7 +9,7 @@ from .. import APP_TITLE, __version__, resource_path
 from . import theme
 from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain_of, instrument_label,
                          normalize_battery, normalize_domain, normalize_instrument)
-from .widgets import NavButton, LinkHint, Msg
+from .widgets import NavButton, LinkHint, Msg, button
 from .update_check import UpdateChecker
 from .workers import DrtLoader
 from .pages.battery_method_page import BatteryMethodPage
@@ -36,6 +36,17 @@ def app_icon():
         if os.path.exists(p):
             return QtGui.QIcon(p)
     return QtGui.QIcon()
+
+
+LICENSE_TEXT = (
+    f"<b>ECSuite v{__version__}</b>，Copyright (C) 2026 TDChouQ<br><br>"
+    "自由软件，按 GNU 通用公共许可证第 3 版（GPL-3.0）发布：可以自由使用、修改和分发；"
+    "把修改过的版本发给别人时，也要按同一许可证提供源代码。<br>"
+    "本程序<b>没有任何担保</b>，使用结果请自行核对。<br><br>"
+    'DRT 计算使用 pyDRTtools（MIT 许可），发表结果时请引用其文献，见教程“引用”一节。<br><br>'
+    '<a href="https://github.com/TDChouQ/ECSuite">源代码</a>　'
+    '<a href="https://github.com/TDChouQ/ECSuite/blob/main/LICENSE">许可证全文</a>　'
+    '<a href="https://github.com/TDChouQ/ECSuite/blob/main/THIRD_PARTY_NOTICES.md">第三方许可</a>')
 
 
 class MainWindow(QtWidgets.QWidget):
@@ -193,6 +204,8 @@ class MainWindow(QtWidgets.QWidget):
         ver = QtWidgets.QLabel(f"v{__version__}  ·  DRT 基于 pyDRTtools"); ver.setObjectName("Version")
         ver.setContentsMargins(8, 6, 0, 0)
         sl.addWidget(ver)
+        self.bt_license = button("许可证", "link", on_click=self.show_license)
+        sl.addWidget(self.bt_license, 0, Qt.AlignLeft)
         self.updater = UpdateChecker(self)               # 由 main.py 启动自动检查；测试和截图时不联网
         sl.addWidget(self.updater.bt_check, 0, Qt.AlignLeft)
         root.addWidget(side)
@@ -389,6 +402,15 @@ class MainWindow(QtWidgets.QWidget):
         for p in self.pages.values():
             p.theme_changed()
         self.update()
+
+    def show_license(self):
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("许可证")
+        box.setTextFormat(Qt.RichText)
+        box.setText(LICENSE_TEXT)
+        box.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        box.addButton("知道了", QtWidgets.QMessageBox.AcceptRole)
+        box.exec_()
 
     def toggle_theme(self):
         self.apply_theme("light" if theme.current()["name"] == "dark" else "dark")

@@ -1,8 +1,10 @@
 # 第三方代码许可声明
 
+ECSuite 自己的代码按 GPL-3.0 发布（全文见 [`LICENSE`](LICENSE)）。下面这些部分各按自己的许可证发布。
+
 ## pyDRTtools
 
-`pyDRTtools/` 目录是 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) 的原样拷贝（MIT 许可），许可全文见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)。
+`pyDRTtools/` 目录是 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) 的原样拷贝（MIT 许可，版本见 [`pyDRTtools/UPSTREAM.md`](pyDRTtools/UPSTREAM.md)），许可全文见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)。
 
 ## EISMaster
 
@@ -67,3 +69,21 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## 蓝电 .cex 读取
 
 `ecsuite/core/cycler/land_cex.py` 是 ECSuite 自己编写的蓝电 `.cex` 读取代码，不包含蓝电软件或其读取库的任何代码；开发时只用蓝电官方读取库的输出作为对照数据检验结果。
+
+## 打包进 exe 的其他组件
+
+源码仓库里不含这些组件，只有发布的 exe 里有。
+
+| 组件 | 许可证 |
+|---|---|
+| Python | PSF License |
+| PyQt5 | GPL v3 |
+| Qt 5（PyQt5-Qt5） | LGPL v3 |
+| PyQt5-sip | BSD-2-Clause |
+| NumPy、SciPy、pandas、contourpy、cycler、kiwisolver、python-dateutil、click、threadpoolctl | BSD 类 |
+| matplotlib | Matplotlib License（PSF 类） |
+| openpyxl、et_xmlfile、fonttools、pyparsing | MIT |
+| Pillow | MIT-CMU |
+| packaging | Apache-2.0 或 BSD-2-Clause |
+| tzdata | Apache-2.0 |
+| PyInstaller 启动程序 | GPL-2.0，带允许打包任意程序的例外 |

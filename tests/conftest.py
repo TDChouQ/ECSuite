@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-# 原版源码所在目录（含 ECTools/ 和 DRT_Batch/）。没有时跳过对照测试。
+# 原版源码所在目录（含 ECTools/）。没有时跳过对照测试。
 SRC = Path(os.environ.get("ECSUITE_SRC", ROOT.parent / "_src"))
 
 
@@ -113,24 +113,9 @@ def old_ectools():
     return mod
 
 
-@pytest.fixture(scope="session")
-def old_drt_core():
-    src = SRC / "DRT_Batch"
-    if not (src / "drt_core.py").is_file():
-        pytest.skip(f"没有找到原版源码：{src}")
-    sys.path.insert(0, str(src))
-    try:
-        spec = importlib.util.spec_from_file_location("old_drt_core", src / "drt_core.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-    finally:
-        sys.path.remove(str(src))
-    return mod
-
-
 @pytest.fixture(scope="session", autouse=True)
 def qapp():
-    """pyDRTtools 导入时会切到 Qt5Agg 后端，无显示器的环境下需要先有 QApplication。"""
+    """界面测试需要先有 QApplication。"""
     from PyQt5 import QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
     yield app

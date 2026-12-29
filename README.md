@@ -1,12 +1,14 @@
 # ECSuite 电化学数据处理工具箱
 
-把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。数据处理逻辑与两个原程序相同，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。另外可以直接读蓝电、新威充放电仪的原始数据，做循环、倍率、dQ/dV 和 GITT 分析。
+把 **ECTools**（CV 分段、扩散系数、原位 EIS 分段）和 **DRT_Batch**（DRT 批量处理）合并成的一个桌面程序（PyQt5，Windows）。CV 和 EIS 分段的处理逻辑与原程序相同，DRT 从 v1.10.1 起使用新版 pyDRTtools，原位 EIS 分段的结果可以直接送去做 DRT 或等效电路拟合。另外可以直接读蓝电、新威充放电仪的原始数据，做循环、倍率、dQ/dV 和 GITT 分析。
 
 - **使用教程**：[docs/tutorial.md](docs/tutorial.md)
 - **命令行接口**（给 AI 助手和脚本调用，输出 JSON）：[docs/cli.md](docs/cli.md)
 - **下载 exe**：[Releases](https://github.com/TDChouQ/ECSuite/releases)。exe 没有代码签名，Windows 弹出安全提示时点“更多信息 → 仍要运行”；想以后不再提示，右键 exe → 属性 → 勾选“解除锁定”（详见[教程](docs/tutorial.md#windows-弹出安全提示)）
 
 > **使用 DRT 功能发表结果时必须引用文献。** 本程序的 DRT 计算代码来自开源软件 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)（F. Ciucci 课题组，MIT 许可），ECSuite 只是加了批处理和界面。要引用的文献见[引用](#引用)。
+
+> **DRT 用哪个版本**：v1.10.1 起换用新版 pyDRTtools，DRT 结果和以前的版本不同。需要和以前算的 DRT 数据保持一致时，请继续用 [v1.10.0](https://github.com/TDChouQ/ECSuite/releases/tag/v1.10.0)；没有这个要求，建议用最新版。其他功能的计算没有变化。
 
 ## 功能
 
@@ -92,7 +94,7 @@ Origin 的项目文件（.opju）是私有格式，只能由 Origin 自己保存
 
 ## 运行
 
-推荐 Python 3.11 或 3.12：
+需要 Python 3.12 或更新版本（pyDRTtools 的要求）：
 
 ```
 pip install -r requirements.txt
@@ -116,7 +118,7 @@ pip install pytest
 python -m pytest tests
 ```
 
-把环境变量 `ECSUITE_SRC` 指向放有原版 `ECTools/` 和 `DRT_Batch/` 源码的文件夹时，会额外做与原版输出逐字节对照的测试；没有时这部分自动跳过。
+把环境变量 `ECSUITE_SRC` 指向放有原版 `ECTools/` 和 `DRT_Batch/` 源码的文件夹时，会额外做 CV、EIS 分段与原版输出逐字节对照的测试；没有时这部分自动跳过。DRT 用 `tests/data/` 里 v1.10.0 的结果作参考（合成谱）。
 
 ## 代码结构
 
@@ -127,25 +129,33 @@ python -m pytest tests
 | `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |
-| `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动） |
+| `pyDRTtools/` | pyDRTtools 计算包（ciuccislab，MIT 许可，未改动；版本见 `pyDRTtools/UPSTREAM.md`） |
 | `assets/` | 图标 |
 
 ## DRT 参数说明
 
 默认参数：Gaussian 离散、Combined Re-Im Data、1st order 导数、λ = 1e-3（custom）、FWHM 系数 0.5。电感处理的默认值是 1（Fitting with Inductance），取值含义与 pyDRTtools 原版界面一致：0 = Fitting w/o Inductance，1 = Fitting with Inductance，2 = Discard Inductive Data。
 
+τ 网格默认是 `1/(2πf)`（上游默认，能覆盖到最高频对应的过程）；`1/f` 是 v1.10.0 及以前的旧网格，只在和旧结果比较时用。
+
 ## 引用
 
 DRT 计算直接使用 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools) 的代码，`pyDRTtools/` 目录是其原样拷贝（MIT 许可，版权声明见 [`pyDRTtools/LICENSE`](pyDRTtools/LICENSE)）。**使用 DRT 结果发表论文、报告或学位论文时，请按 pyDRTtools 的要求引用：**
 
-1. 只要用了 DRT，都要引用：
+1. 只要用了 DRT，都要引用下面两篇，并写明 pyDRTtools 的版本（本程序内置 2.5.6 开发版，提交 94c996c）：
 
    Wan, T. H., Saccoccio, M., Chen, C., & Ciucci, F. (2015). Influence of the discretization methods on the distribution of relaxation times deconvolution: implementing radial basis functions with DRTtools. *Electrochimica Acta*, 184, 483–499. https://doi.org/10.1016/j.electacta.2015.09.097
+
+   Saccoccio, M., Wan, T. H., Chen, C., & Ciucci, F. (2014). Optimal regularization in distribution of relaxation times applied to electrochemical impedance spectroscopy: Ridge and Lasso regression methods – A theoretical and experimental study. *Electrochimica Acta*, 147, 470–482. https://doi.org/10.1016/j.electacta.2014.09.058
 
 2. “λ 选择方法”用了 `custom` 以外的选项（GCV、mGCV、rGCV、LC、kf、re-im）时，另外引用：
 
    Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the regularization parameter in the distribution of relaxation times. *Journal of the Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
 
-完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite-this-work)为准。
+完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite)为准。
 
 EIS 拟合的功能设计参考了 [EISMaster](https://github.com/Jakiewbe/EISMaster)（MIT 许可），自动找分界点的平滑与寻峰谷方法改编自它的代码，许可声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。CPE 有效电容按 Hsu–Mansfeld（*Corrosion* 2001, 57(9), 747–748）的公式换算。
+
+## 许可证
+
+ECSuite 按 [GPL-3.0](LICENSE) 发布：可以自由使用、修改和分发，分发修改过的版本时要按同一许可证提供源代码；不提供任何担保。`pyDRTtools/` 和其他第三方部分各按自己的许可证，见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

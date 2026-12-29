@@ -43,7 +43,7 @@ ECSuite 是一个电化学数据处理桌面程序，功能分两组：
 - exe 没有代码签名，第一次运行时 Windows 可能弹出提示，处理方法见下面的[Windows 弹出安全提示](#windows-弹出安全提示)。
 - 打开后 DRT 页的按钮先显示“正在加载计算模块…”，几秒到十几秒后变成“开始处理”，其他页面不受影响。
 
-**用源码**（Python 3.11 或 3.12）：
+**用源码**（Python 3.12 或更新版本）：
 
 ```
 pip install -r requirements.txt
@@ -423,9 +423,10 @@ summary.csv                 序号、工作表、Segment 编号、电压、分�
    | 使用数据 | Combined Re-Im Data | 同时用实部和虚部拟合 |
    | 电感处理 | Fitting with Inductance | 高频有感抗时带电感一起拟合；也可以不拟合电感，或直接丢掉感抗点 |
    | 正则化导数 | 1st order | |
-   | λ 选择方法 | custom | `custom` 用右边手填的 λ；其余（GCV、mGCV、rGCV、LC、kf、re-im）自动选 λ |
+   | λ 选择方法 | custom | `custom` 用右边手填的 λ；其余（GCV、mGCV、rGCV、LC、kf、re-im）自动选 λ。自动选出的 λ 不可靠时会改用更稳的方法重选，这时一条谱要十几秒，实际用的方法写在 `parameters.txt` 里 |
    | λ 数值 | 0.001 | λ 越大曲线越平滑、峰越宽；越小峰越尖，也越容易把噪声拟合成假峰 |
    | RBF 形状控制 / 系数 | FWHM Coefficient / 0.5 | |
+   | τ 网格 | 1/(2πf) | 见下面的[τ 网格和旧版结果](#τ-网格和旧版结果) |
 
    > 比较同一批原位谱时，建议所有谱用同一个 λ（即 `custom`），否则峰高峰宽的变化里会混进 λ 的差别。
 
@@ -437,6 +438,31 @@ summary.csv                 序号、工作表、Segment 编号、电压、分�
 
 ![DRT 处理完成](images/drt_done.png)
 
+### τ 网格和旧版结果
+
+DRT 曲线由许多小峰（基函数）叠加而成，“τ 网格”是这些小峰的中心放在哪里。它不改变 τ 轴的含义，但决定最快的过程能不能放对位置。
+
+- **1/(2πf)（默认）**：从最高频对应的 τ 开始。
+- **1/f（旧版）**：v1.10.0 及以前的做法，起点慢了约 0.8 个数量级。比起点更快的过程会挤在最左端，形成一个假峰，R∞ 也会偏大。
+
+例：合成谱最高频 100 kHz，真实过程 τ = 3 µs、R∞ = 2 Ω。旧网格给出 10 µs 和 4.1 Ω，默认网格给出 2.8 µs 和 2.0 Ω。测量范围中间的峰，两种网格几乎一样。
+
+> **用哪个版本**：v1.10.1 起换用新版 pyDRTtools，DRT 结果和以前的版本不同。
+> - 需要和以前算的 DRT 数据保持一致（例如同一篇文章补数据）：继续用 [v1.10.0](https://github.com/TDChouQ/ECSuite/releases/tag/v1.10.0)。
+> - 没有这个要求：建议用最新版。最左端的峰和 R∞ 更准。
+>
+> 同一张图、同一批对比里的数据要用同一个版本算。v1.10.0 及以前的图如果最左端（τ 约等于 1/最高频率）有一个峰，用新版重算一次再下结论。新版选“1/f（旧版）”、固定 λ、其他参数用默认值时，结果和 v1.10.0 相差约 1%，适合粗略比较，但不会完全相同。
+
+### 日志里的提示
+
+算完后日志会说明哪些谱要小心，不影响输出：
+
+| 提示 | 意思 |
+|---|---|
+| τ 最大的一端还有峰 | 低频没有测完整（常见于扩散尾），最右边那个峰的位置和高度不可靠 |
+| τ 最小的一端还有峰 / 没有降到 0 | 高频没有测完整，最左边的峰和 R∞ 不可靠 |
+| 频率重复 / 重新排列 | 程序对重复频率取了平均，或按频率重新排了序 |
+
 ### 输出
 
 ```
@@ -444,7 +470,7 @@ summary.csv                 序号、工作表、Segment 编号、电压、分�
 ├── data_out/xxx_DRT.txt       两列：tau (s)、gamma (Ω)
 ├── figures/xxx_DRT.png        每条谱的 DRT 图
 ├── figures/xxx_Nyquist.png    实验点和拟合曲线
-├── parameters.txt             本次参数、每个文件用的 λ、失败的文件和原因
+├── parameters.txt             本次参数、每个文件用的 λ、提示、失败的文件和原因
 ├── summary/                   （打开“生成原位汇总图表”时）
 │   ├── DRT_all.xlsx / .txt    第一列 tau，其余每列一条谱
 │   ├── DRT_overlay_all.png、DRT_overlay_<分组>.png
@@ -848,15 +874,17 @@ exe 单文件版首次启动较慢，一般十几秒。如果变成“计算模�
 
 ECSuite 的 DRT 计算直接使用 [pyDRTtools](https://github.com/ciuccislab/pyDRTtools)（F. Ciucci 课题组，MIT 许可）的代码，仓库里的 `pyDRTtools/` 目录是其原样拷贝，版权声明见 [`pyDRTtools/LICENSE`](../pyDRTtools/LICENSE)。**使用 DRT 结果发表论文、报告或学位论文时，请按 pyDRTtools 的要求引用：**
 
-1. 只要用了 DRT，都要引用：
+1. 只要用了 DRT，都要引用下面两篇，并写明 pyDRTtools 的版本（本程序内置 2.5.6 开发版，提交 94c996c）：
 
    Wan, T. H., Saccoccio, M., Chen, C., & Ciucci, F. (2015). Influence of the discretization methods on the distribution of relaxation times deconvolution: implementing radial basis functions with DRTtools. *Electrochimica Acta*, 184, 483–499. https://doi.org/10.1016/j.electacta.2015.09.097
+
+   Saccoccio, M., Wan, T. H., Chen, C., & Ciucci, F. (2014). Optimal regularization in distribution of relaxation times applied to electrochemical impedance spectroscopy: Ridge and Lasso regression methods – A theoretical and experimental study. *Electrochimica Acta*, 147, 470–482. https://doi.org/10.1016/j.electacta.2014.09.058
 
 2. “λ 选择方法”用了 `custom` 以外的选项（GCV、mGCV、rGCV、LC、kf、re-im）时，另外引用：
 
    Maradesa, A., Py, B., Wan, T. H., Effat, M. B., & Ciucci, F. (2023). Selecting the regularization parameter in the distribution of relaxation times. *Journal of the Electrochemical Society*, 170, 030502. https://doi.org/10.1149/1945-7111/acbca4
 
-pyDRTtools 还有贝叶斯置信区间、Hilbert 变换等功能及对应文献，ECSuite 没有用到；完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite-this-work)为准。
+pyDRTtools 还有贝叶斯置信区间、Hilbert 变换等功能及对应文献，ECSuite 没有用到；完整的引用要求以 [pyDRTtools 的说明](https://github.com/ciuccislab/pyDRTtools#how-to-cite)为准。
 
 ### 其他功能
 

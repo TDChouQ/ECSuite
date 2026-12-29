@@ -29,27 +29,23 @@ import time
 import traceback
 import warnings
 import zipfile
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
 
 # 只用面向对象的 Figure + Agg 画布出图，不依赖 pyplot 的全局状态，
-# 这样在后台线程里画图是安全的，也不受 pyDRTtools.GUI 里 mpl.use("Qt5Agg") 的影响。
+# 这样在后台线程里画图是安全的。
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-from pyDRTtools.runs import EIS_object, simple_run, basics
-
-try:  # 关掉 cvxopt 每次迭代的打印，省时间
-    from cvxopt import solvers as _cvx_solvers
-    _cvx_solvers.options["show_progress"] = False
-except Exception:  # pragma: no cover
-    pass
-
+import pyDRTtools
+from pyDRTtools import EIS_object, RidgeOptions, run_simple
+# 只是提前导入：第一次计算时不再等，打包后的自检也能发现漏了模块
+from pyDRTtools import simple_run as _simple_run  # noqa: F401
 
 from .drt_options import (DISCRETIZATIONS, DATA_USED, INDUCTANCE, DERIVATIVES,
-                          LAMBDA_METHODS, RBF_SHAPES, DRTParams)
+                          LAMBDA_METHODS, RBF_SHAPES, TAU_GRIDS, DRTParams)
 
 from .drt_files import MANIFEST_NAME, list_input_files, default_zip_path
 
@@ -82,46 +78,99 @@ def load_eis(path):
             last_err = ValueError(f"读到 {d.shape[1] if d.size else 0} 列有效数字")
     if data is None:
         raise ValueError(f"无法读成三列数值数据（f, Z', Z''）：{last_err}")
-    return EIS_object(data[:, 0], data[:, 1], data[:, 2])
+    return data[:, 0], data[:, 1], data[:, 2]
 
 
 # ---------------------------------------------------------------- 计算
-def run_one_file(path, p: DRTParams):
-    """与原 run_DRT.py / pyDRTtools GUI 的 Simple Run 逻辑一致。"""
-    entry = load_eis(path)
+@dataclass
+class DRTEntry:
+    """一条谱的结果。Z_prime / Z_double_prime 是实际参与拟合的点。"""
+    out_tau_vec: np.ndarray
+    gamma: np.ndarray
+    freq: np.ndarray
+    Z_prime: np.ndarray
+    Z_double_prime: np.ndarray
+    mu_Z_re: np.ndarray
+    mu_Z_im: np.ndarray
+    R: float
+    L: float
+    lambda_value: float
+    lambda_method: str             # 实际用的 λ 选择方法（自动选的 λ 落在搜索边界时，上游会改用别的方法）
+    warnings: tuple = ()           # 上游给出的提示（英文原文）和整理数据时的说明
 
-    # 2 = Discard Inductive Data（与 GUI 的 inductance_callback 一致）
-    if int(p.induct_idx) == 2:
-        mask = -entry.Z_double_prime > 0
-        entry.freq = entry.freq[mask]
-        entry.Z_prime = entry.Z_prime[mask]
-        entry.Z_double_prime = entry.Z_double_prime[mask]
-        entry.Z_exp = entry.Z_prime + 1j * entry.Z_double_prime
-    entry.tau = 1 / entry.freq
-    entry.tau_fine = np.logspace(np.log10(entry.tau.min()) - 0.5,
-                                 np.log10(entry.tau.max()) + 0.5,
-                                 10 * entry.freq.shape[0])
-    entry.method = "none"
 
-    entry = simple_run(
-        entry,
-        rbf_type=p.discretization,
-        data_used=p.data_used,
-        induct_used=int(p.induct_idx),
-        der_used=p.derivative,
-        cv_type=p.param_select,
-        reg_param=float(p.lambda_reg),
-        shape_control=p.rbf_shape,
-        coeff=float(p.fwhm),
-    )
+def ridge_options(p: DRTParams) -> RidgeOptions:
+    """把界面 / 命令行的参数换成 pyDRTtools 的选项；参数不合法或互相冲突时抛 ValueError。"""
+    if p.tau_grid not in TAU_GRIDS:
+        raise ValueError(f"τ 网格只能是 {' 或 '.join(TAU_GRIDS)}，现在是 {p.tau_grid!r}。")
+    grid = {} if p.tau_grid == TAU_GRIDS[0] else dict(pyDRTtools.LEGACY_GRID)
+    try:
+        return RidgeOptions(rbf_type=p.discretization, data_used=p.data_used, induct_used=int(p.induct_idx),
+                            der_used=p.derivative, cv_type=p.param_select, reg_param=float(p.lambda_reg),
+                            shape_control=p.rbf_shape, coeff=float(p.fwhm), **grid)
+    except ValueError as e:
+        raise ValueError(f"DRT 参数不能这样组合：{e}") from None
 
-    if p.param_select == "custom":
-        entry.lambda_value = float(p.lambda_reg)
-    else:
-        entry.lambda_value = basics.optimal_lambda(
-            entry.A_re, entry.A_im, entry.b_re, entry.b_im, entry.M,
-            p.data_used, int(p.induct_idx), -3, p.param_select)
-    return entry
+
+_HINT_KINDS = [                    # (英文原文里的特征, 中文说明)
+    ("of the slowest collocation time", "τ 最大的一端还有峰：低频没有测完整，这个峰的位置和高度不可靠"),
+    ("of the fastest collocation time", "τ 最小的一端还有峰：高频没有测完整，这个峰和 R∞ 不可靠"),
+    ("The DRT has not decayed at", "τ 最小的一端没有降到 0：高频没有测完整，R∞ 可能不准"),
+    ("unexpected positive", "虚部大多为正：符号可能反了，请检查第三列是不是 Z''（容抗部分应为负）"),
+]
+
+
+def summarize_hints(hints):
+    """把各文件的提示归成几句中文：{文件: (原文, …)} → [说明, …]。"""
+    out, known = [], set()
+    for key, text in _HINT_KINDS:
+        files = [f for f, msgs in hints.items() if any(key in m for m in msgs)]
+        if files:
+            out.append(f"{len(files)} 条谱：{text}")
+            known.update(files)
+    for f, msgs in hints.items():                        # 整理数据时的中文说明逐条写出
+        out += [f"{f}：{m}" for m in msgs if not m.isascii() and m.endswith("。")]
+    rest = [f for f, msgs in hints.items() if f not in known and not any(m.endswith("。") for m in msgs)]
+    if rest:
+        out.append(f"{len(rest)} 条谱：其他提示，见原文")
+    return out
+
+
+def _tidy_spectrum(f, zr, zi):
+    """pyDRTtools 要求频率为正、单调、不重复。乱序的重新排好，重复频率取平均。返回 (f, Z', Z'', 说明)。"""
+    if (f <= 0).any():
+        raise ValueError(f"有 {int((f <= 0).sum())} 个频率不是正数，请检查第一列是不是频率 (Hz)。")
+    d = np.diff(f)
+    if (d < 0).all() or (d > 0).all():
+        return f, zr, zi, ()
+    notes = []
+    uniq, inv, cnt = np.unique(f, return_inverse=True, return_counts=True)
+    if (cnt > 1).any():
+        notes.append(f"有 {int((cnt > 1).sum())} 个频率重复出现，重复的点已取平均。")
+    mono = (d <= 0).all() or (d >= 0).all()
+    if not mono:
+        notes.append("频率不是依次变化的，已按从高到低重新排列。")
+    zr, zi = np.bincount(inv, zr) / cnt, np.bincount(inv, zi) / cnt
+    return uniq[::-1], zr[::-1], zi[::-1], tuple(notes)
+
+
+def run_one_file(path, p: DRTParams) -> DRTEntry:
+    """读一个文件，做 pyDRTtools 的 Simple Run。"""
+    f, zr, zi, notes = _tidy_spectrum(*load_eis(path))
+    opts = ridge_options(p)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = run_simple(EIS_object(f, zr, zi), opts)
+    msgs = list(notes)
+    for m in [str(w.message) for w in caught] + [str(m) for m in r.warnings]:
+        if m not in msgs:
+            msgs.append(m)
+    used = np.isin(f, r.frequency)                      # “丢弃感抗点”时上游只留下一部分点
+    return DRTEntry(out_tau_vec=r.out_tau, gamma=r.gamma, freq=f[used], Z_prime=zr[used], Z_double_prime=zi[used],
+                    mu_Z_re=r.z_real_fit, mu_Z_im=r.z_imag_fit, R=r.resistance, L=r.inductance,
+                    lambda_value=float(r.lambda_value),
+                    lambda_method=str(getattr(r.lambda_selection, "effective_method", p.param_select)),
+                    warnings=tuple(msgs))
 
 
 # ---------------------------------------------------------------- 出图
@@ -196,13 +245,14 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
     files = list_input_files(input_dir, exts, recursive, subdirs)
     if not files:
         raise FileNotFoundError(f"文件夹里没有找到 {'/'.join(exts)} 数据文件：{input_dir}")
+    ridge_options(params)                                # 参数有冲突时先停下，不用等每个文件都失败
 
     outdir, figdir = os.path.join(work, "data_out"), os.path.join(work, "figures")
     os.makedirs(outdir); os.makedirs(figdir)
     keep = insitu_summary or origin
     meta = _load_meta(input_dir, files) if keep else {}
 
-    ok, failed, lambdas, used_bases, records = [], [], {}, set(), []
+    ok, failed, lambdas, hints, used_bases, records = [], [], {}, {}, set(), []
     stopped = False
     t0 = time.time()
     total = len(files)
@@ -225,7 +275,11 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
                        np.column_stack([entry.out_tau_vec, entry.gamma]),
                        fmt="%.8e", delimiter="\t")
             save_figs(os.path.join(figdir, rel_dir), base, entry)
-            lambdas[f] = entry.lambda_value
+            lambdas[f] = f"{entry.lambda_value:.6g}"
+            if entry.lambda_method != params.param_select:
+                lambdas[f] += f"（{params.param_select} 选到了搜索范围的边界，改用 {entry.lambda_method}）"
+            if entry.warnings:
+                hints[f] = entry.warnings
             ok.append(f)
             if keep:
                 records.append(dict(
@@ -238,6 +292,11 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
             failed.append((f, f"{type(e).__name__}: {e}"))
             log(f"    ✗ 失败：{type(e).__name__}: {e}")
         if progress: progress(i, total)
+
+    if hints:
+        log(f"有 {len(hints)} 条谱带提示（结果照常输出），原文见 parameters.txt 的“提示”一节：")
+        for line in summarize_hints(hints):
+            log(f"    · {line}")
 
     if include_raw:
         rawdir = os.path.join(work, "data")
@@ -270,7 +329,7 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
 
     seconds = time.time() - t0
     _write_param_record(os.path.join(work, "parameters.txt"), input_dir, params,
-                        ok, failed, lambdas, stopped, seconds, summary_note)
+                        ok, failed, lambdas, stopped, seconds, summary_note, hints)
     if not ok:
         raise RuntimeError("所有文件都处理失败，没有生成压缩包。请查看日志里的错误信息。")
     return dict(ok=ok, failed=failed, stopped=stopped, seconds=seconds, files=files)
@@ -311,10 +370,11 @@ def process_folder(input_dir, zip_path, params: DRTParams, exts=(".txt", ".csv")
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _write_param_record(path, input_dir, p, ok, failed, lambdas, stopped, seconds, summary_note=""):
+def _write_param_record(path, input_dir, p, ok, failed, lambdas, stopped, seconds, summary_note="", hints=None):
     names = {"induct_idx": f"{p.induct_idx} ({INDUCTANCE[int(p.induct_idx)]})"}
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("pyDRTtools Simple Run 批处理记录\n")
+        fh.write(f"pyDRTtools 版本: {pyDRTtools.__version__}\n")
         fh.write(f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         fh.write(f"输入文件夹: {os.path.abspath(input_dir)}\n")
         fh.write(f"用时: {seconds:.1f} s{'（中途取消）' if stopped else ''}\n\n[参数]\n")
@@ -327,6 +387,11 @@ def _write_param_record(path, input_dir, p, ok, failed, lambdas, stopped, second
             fh.write(f"\n[失败 {len(failed)} 个]\n")
             for f, err in failed:
                 fh.write(f"{f}\t{err}\n")
+        if hints:
+            fh.write(f"\n[提示 {len(hints)} 个文件]  pyDRTtools 给出的英文原文\n")
+            for f, msgs in hints.items():
+                for m in msgs:
+                    fh.write(f"{f}\t{m}\n")
         if summary_note:
             fh.write(f"\n[汇总]\n{summary_note.strip()}\n")
 

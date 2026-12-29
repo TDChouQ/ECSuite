@@ -597,3 +597,13 @@ def test_main_selftest(tmp_path):
     text = report.read_text(encoding="utf-8")
     assert text.startswith("SELFTEST OK"), text
     assert "methods=ok" in text
+
+
+def test_license_box(win, monkeypatch):
+    """侧边栏的“许可证”打开说明：写明 GPL-3.0、没有担保和源代码地址。"""
+    seen = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec_", lambda box: seen.append(box.text()))
+    win.bt_license.click()
+    assert len(seen) == 1
+    for word in ("GPL-3.0", "没有任何担保", "https://github.com/TDChouQ/ECSuite", "THIRD_PARTY_NOTICES.md"):
+        assert word in seen[0]
