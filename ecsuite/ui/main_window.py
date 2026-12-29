@@ -6,10 +6,13 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
 from .. import APP_TITLE, __version__, resource_path
+from ..core import figio
 from . import theme
 from .instrument import (DOMAIN_LABELS, INSTRUMENT_LABELS, battery_label, domain_of, instrument_label,
                          normalize_battery, normalize_domain, normalize_instrument)
 from .widgets import NavButton, LinkHint, Msg, button
+from .figure_menu import FigureMenu
+from .project_ui import ProjectController
 from .update_check import UpdateChecker
 from .workers import DrtLoader
 from .pages.arrhenius_page import ArrheniusPage
@@ -110,8 +113,8 @@ class MainWindow(QtWidgets.QWidget):
         side.setObjectName("Sidebar")
         side.setFixedWidth(216)
         sl = QtWidgets.QVBoxLayout(side)
-        sl.setContentsMargins(12, 18, 12, 12)
-        sl.setSpacing(4)
+        sl.setContentsMargins(12, 14, 12, 10)
+        sl.setSpacing(2)
 
         brand = QtWidgets.QHBoxLayout()
         brand.setContentsMargins(6, 0, 0, 0)
@@ -126,7 +129,7 @@ class MainWindow(QtWidgets.QWidget):
         names.addWidget(n1); names.addWidget(n2)
         brand.addWidget(logo); brand.addLayout(names, 1)
         sl.addLayout(brand)
-        sl.addSpacing(12)
+        sl.addSpacing(8)
 
         # 两组切换：电化学工作站 / 电池测试仪
         seg = QtWidgets.QHBoxLayout()
@@ -146,7 +149,7 @@ class MainWindow(QtWidgets.QWidget):
             seg.addWidget(b, 1)
             self.bt_domain[dom] = b
         sl.addLayout(seg)
-        sl.addSpacing(6)
+        sl.addSpacing(4)
 
         # 仪器切换按钮（在本组的两台仪器之间切换：东华 / 辰华，蓝电 / 新威）
         self.bt_instrument = QtWidgets.QPushButton()
@@ -154,7 +157,7 @@ class MainWindow(QtWidgets.QWidget):
         self.bt_instrument.setCursor(Qt.PointingHandCursor)
         self.bt_instrument.clicked.connect(self.toggle_instrument)
         sl.addWidget(self.bt_instrument)
-        sl.addSpacing(12)
+        sl.addSpacing(8)
 
         self.nav = {}
         self.nav_box = {}
@@ -165,17 +168,17 @@ class MainWindow(QtWidgets.QWidget):
             w = QtWidgets.QWidget()
             lay = QtWidgets.QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(4)
+            lay.setSpacing(2)
             self.nav_box[dom] = w
             box_lay[dom] = lay
             sl.addWidget(w)
 
         def section(dom, text, gap=True):
             if gap:
-                box_lay[dom].addSpacing(12)
+                box_lay[dom].addSpacing(8)
             lb = QtWidgets.QLabel(text); lb.setObjectName("NavSection")
             box_lay[dom].addWidget(lb)
-            box_lay[dom].addSpacing(2)
+            box_lay[dom].addSpacing(1)
 
         def nav(dom, key, text, icon):
             b = NavButton(text, icon)
@@ -202,16 +205,27 @@ class MainWindow(QtWidgets.QWidget):
             nav("battery", f"cycler/{vkey}", text, icon)
         sl.addStretch(1)
 
+        self._suppress_settings_save = False
+        self.figure_menu = FigureMenu(self.settings, lambda t: self.set_status(t), self)
+        self.set_paper_formats(str(self.settings.value("figure/batch_formats", "") or "").split(","), save=False)
+        self.project = ProjectController(self)
+        sl.addWidget(self.project.bt_project)
+
         self.bt_theme = NavButton("深色模式", "moon", checkable=False)
         self.bt_theme.clicked.connect(self.toggle_theme)
         sl.addWidget(self.bt_theme)
         ver = QtWidgets.QLabel(f"v{__version__}  ·  DRT 基于 pyDRTtools"); ver.setObjectName("Version")
-        ver.setContentsMargins(8, 6, 0, 0)
+        ver.setContentsMargins(8, 4, 0, 0)
         sl.addWidget(ver)
         self.bt_license = button("许可证", "link", on_click=self.show_license)
-        sl.addWidget(self.bt_license, 0, Qt.AlignLeft)
         self.updater = UpdateChecker(self)               # 由 main.py 启动自动检查；测试和截图时不联网
-        sl.addWidget(self.updater.bt_check, 0, Qt.AlignLeft)
+        links = QtWidgets.QHBoxLayout()
+        links.setContentsMargins(4, 0, 0, 0)
+        links.setSpacing(10)
+        links.addWidget(self.bt_license)
+        links.addWidget(self.updater.bt_check)
+        links.addStretch(1)
+        sl.addLayout(links)
         root.addWidget(side)
 
         # ---------------- 右侧
@@ -295,7 +309,8 @@ class MainWindow(QtWidgets.QWidget):
         self.bt_instrument.setText(f"当前仪器：{label} ⇄")
         self.bt_instrument.setToolTip("点击在蓝电与新威之间切换" if self._domain == "battery"
                                       else "点击在东华与辰华工作站之间切换")
-        self.setWindowTitle(f"{APP_TITLE} — {label}")
+        proj_name = self.project.name if hasattr(self, "project") else ""
+        self.setWindowTitle(f"{APP_TITLE} — {label} — {proj_name}" if proj_name else f"{APP_TITLE} — {label}")
         self.lb_inst.setText(f"当前仪器：{label}")
         for dom, w in self.nav_box.items():
             w.setVisible(dom == self._domain)
@@ -304,18 +319,18 @@ class MainWindow(QtWidgets.QWidget):
     def set_domain(self, dom: str, save: bool = True, page: str | None = None):
         """切换组（电化学 / 电池）：侧边栏只显示本组页面，回到本组上次打开的页面。"""
         dom = normalize_domain(dom)
-        if save:
+        if save and not self._suppress_settings_save:
             self.settings.setValue("domain", dom)
         if dom != self._domain:
             self._domain = dom
             self._sync_instrument_ui()
-            if page is None:
+            if page is None and not self._suppress_settings_save:
                 last = self.settings.value(f"ui/page_{dom}", "")
                 page = last if last in self.DOMAIN_PAGES[dom] else self.DOMAIN_HOME[dom]
         else:
             self._sync_instrument_ui()
         if page is not None:
-            self.show_page(page)
+            self.show_page(page, save=save)
 
     def set_instrument(self, name: str, save: bool = True):
         """切换仪器；蓝电 / 新威会同时切到“电池”组，东华 / 辰华只改电化学仪器。"""
@@ -351,20 +366,23 @@ class MainWindow(QtWidgets.QWidget):
             self.set_instrument("chi" if self._instrument == "donghua" else "donghua", save=True)
 
     # ---------- 导航
-    def show_page(self, key):
+    def show_page(self, key, save: bool = True):
         """打开页面。key 是 PAGES 之一，或 "cycler/<视图>"（充放电分析的某个视图）。"""
         key, _, view = key.partition("/")
         dom = next(d for d, keys in self.DOMAIN_PAGES.items() if key in keys)
+        persist = save and not self._suppress_settings_save
         if dom != self._domain:                       # 打开另一组的页面时自动换组
             self._domain = dom
-            self.settings.setValue("domain", dom)
+            if persist:
+                self.settings.setValue("domain", dom)
             self._sync_instrument_ui()
         if view:
             self.cycler_page.show_view(view)
         self.stack.setCurrentWidget(self.pages[key])
         self.current = key
         self.nav_button(key).setChecked(True)
-        self.settings.setValue(f"ui/page_{dom}", key)
+        if persist:
+            self.settings.setValue(f"ui/page_{dom}", key)
         if key == "eis":
             self.eis_page.refresh_params_summary()
 
@@ -375,7 +393,8 @@ class MainWindow(QtWidgets.QWidget):
         return self.nav[key]
 
     def _on_cycler_view(self, view):
-        self.settings.setValue("ui/cycler_view", view)
+        if not self._suppress_settings_save:
+            self.settings.setValue("ui/cycler_view", view)
         if getattr(self, "current", None) == "cycler":
             self.nav[f"cycler/{view}"].setChecked(True)
 
@@ -525,6 +544,18 @@ class MainWindow(QtWidgets.QWidget):
                                   self.cv_page.kin_card.worker)
                 if w is not None and w.isRunning()]
 
+    def contextMenuEvent(self, e):
+        if self.figure_menu.popup(e.globalPos()):
+            e.accept()
+        else:
+            super().contextMenuEvent(e)
+
+    def set_paper_formats(self, formats, save=True):
+        """导出结果时另存哪些格式的论文图（pdf / svg），对各页的导出都有效。"""
+        figio.set_paper_formats(formats)
+        if save:
+            self.settings.setValue("figure/batch_formats", ",".join(figio.paper_formats()))
+
     def closeEvent(self, e):
         if (not self._quitting and self.act_to_tray.isChecked() and self.tray.isVisible()):
             # 关闭窗口时最小化到托盘：程序和正在进行的任务继续运行
@@ -546,6 +577,12 @@ class MainWindow(QtWidgets.QWidget):
                 w.stop()
             for w in running:
                 w.wait(30000)
+        if self.project.current_path and self.project.dirty():
+            if Msg.ask_switch(self, f"工程“{self.project.name}”有还没保存的改动。", yes_text="保存并退出",
+                              no_text="不保存，直接退出", title="退出") and not self.project.save():
+                self._quitting = False
+                e.ignore()
+                return
         if self.loader.isRunning():
             self.loader.wait(60000)
         self.settings.setValue("ui/geometry", self.saveGeometry())

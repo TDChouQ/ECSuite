@@ -889,3 +889,137 @@ class EISPage(Page):
         self.notify.emit("一键拆分 + DRT 完成", msg, True)
         self.banner.show_message(f"<b>一键拆分 + DRT 完成</b>：{msg}。结果已保存到 {res['zip_path']}",
                                  "success", [("打开所在文件夹", lambda: reveal_in_explorer(self.last_zip))])
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self, ref):
+        in_p = self.ed_in.path()
+        if not in_p and not self.parts.parts:
+            return None
+        kind_in = "dir" if self.instrument == "chi" else "file"
+        parts_data = []
+        for x in self.parts.parts:
+            parts_data.append({
+                "file": ref(x["path"], kind=kind_in),
+                "direction": x["direction"],
+                "initial": x["initial"],
+            })
+        return {
+            "multi": bool(self.sw_multi.isChecked()),
+            "input": ref(in_p, kind=kind_in) if in_p else None,
+            "parts": parts_data,
+            "out_dir": self.ed_out.path(),
+            "out_auto": bool(getattr(self, "_out_auto", False)),
+            "initial_count": int(self.sp_init.value()),
+            "only_three": bool(self.sw_three.isChecked()),
+            "enable_freq_filter": bool(self.sw_freq.isChecked()),
+            "enable_no_freq_neg_zim": bool(self.sw_neg.isChecked()),
+            "freq_threshold": self.ed_th.text().strip(),
+            "zim_sign": str(self.cb_sign.currentData() or "auto"),
+            "drt_use_freq_min": bool(self.sw_drt_freq.isChecked()),
+        }
+
+    def reset_project_state(self):
+        self.banner.hide()
+        self.last = None
+        self.last_zip = None
+        self._multi_seed = ""
+        self.pbar.setRange(0, 1)
+        self.pbar.setValue(0)
+        self.ed_in.blockSignals(True)
+        self.ed_in.clear()
+        self.ed_in.blockSignals(False)
+        self.parts.clear_parts()
+        self.sw_multi.blockSignals(True)
+        self.sw_multi.setChecked(False)
+        self.sw_multi.blockSignals(False)
+        self._on_multi(False)
+        self._load_settings()
+        self._sync_enabled()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        ic = state.get("initial_count", 2)
+        if not isinstance(ic, bool) and isinstance(ic, int) and 0 <= ic <= 99:
+            self.sp_init.setValue(ic)
+        else:
+            notes.append("原位 EIS 分段：初始段数无效，已用默认")
+
+        for key, label, sw in (
+            ("only_three", "仅导出三列", self.sw_three),
+            ("enable_freq_filter", "频率筛选导出", self.sw_freq),
+            ("enable_no_freq_neg_zim", "去掉 Freq 且第三列乘 -1", self.sw_neg),
+            ("drt_use_freq_min", "DRT 频率下限", self.sw_drt_freq),
+        ):
+            val = state.get(key)
+            if isinstance(val, bool):
+                sw.setChecked(val)
+            elif val is not None:
+                notes.append(f"原位 EIS 分段：{label}设置无效，已用默认")
+
+        th = state.get("freq_threshold", "0.1")
+        if isinstance(th, (str, int, float)) and not isinstance(th, bool):
+            self.ed_th.setText(str(th))
+        else:
+            notes.append("原位 EIS 分段：频率阈值无效，已用默认")
+
+        sign = state.get("zim_sign", "auto")
+        idx = self.cb_sign.findData(sign)
+        if idx >= 0:
+            self.cb_sign.setCurrentIndex(idx)
+        else:
+            self.cb_sign.setCurrentIndex(0)
+            notes.append("原位 EIS 分段：虚部符号无效，已用默认")
+
+        fid = state.get("input")
+        if fid is not None:
+            if isinstance(fid, str) and fid in paths:
+                self.ed_in.setText(paths[fid])
+            else:
+                notes.append(f"原位 EIS 分段：找不到输入数据（{fid}），已跳过")
+
+        valid_dirs = {k for _, k in PART_CHOICES}
+        restored_parts = []
+        raw_parts = state.get("parts")
+        if isinstance(raw_parts, list):
+            for idx_p, item in enumerate(raw_parts, start=1):
+                if not isinstance(item, dict):
+                    continue
+                pfid = item.get("file")
+                if not (isinstance(pfid, str) and pfid in paths):
+                    notes.append(f"原位 EIS 分段：分次测清单第 {idx_p} 份数据找不到，已跳过")
+                    continue
+                dval = item.get("direction", "auto")
+                if dval not in valid_dirs:
+                    notes.append(f"原位 EIS 分段：第 {idx_p} 份方向无效，已用默认")
+                    dval = "auto"
+                ival = item.get("initial")
+                if ival is not None and (isinstance(ival, bool) or not isinstance(ival, int) or not (0 <= ival <= 99)):
+                    notes.append(f"原位 EIS 分段：第 {idx_p} 份初始段数无效，已用默认")
+                    ival = None
+                restored_parts.append(dict(path=paths[pfid], direction=dval, initial=ival))
+
+        self._multi_seed = self.ed_in.path()
+        self.parts.parts = restored_parts
+        multi = state.get("multi", False)
+        if not isinstance(multi, bool):
+            multi = False
+            notes.append("原位 EIS 分段：分次测开关无效，已用默认")
+        self.sw_multi.setChecked(multi)
+        self.parts.refresh()
+
+        out_dir = state.get("out_dir")
+        if isinstance(out_dir, str):
+            self.ed_out.setText(out_dir)
+        elif out_dir is not None:
+            notes.append("原位 EIS 分段：输出文件夹无效，已用默认")
+        out_auto = state.get("out_auto")
+        if isinstance(out_auto, bool):
+            self._out_auto = out_auto
+        else:
+            self._out_auto = not self.ed_out.text()
+        self._sync_enabled()
+        return notes

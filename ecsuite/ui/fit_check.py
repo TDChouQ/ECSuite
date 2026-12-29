@@ -183,5 +183,7 @@ class CheckTab(QtWidgets.QWidget):
                 it.setToolTip(text)
                 self.tbl_cmp.setItem(i, j, it)
 
+    redraw_figure = _show_current           # 右键菜单换浅色重画时用
+
     def theme_changed(self):
         self._refresh()

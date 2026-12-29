@@ -23,6 +23,7 @@ class ArrheniusPage(Page):
         self.settings = settings
         self.results = []
         self.canvas = self.fig = None
+        self._source_note = ""
 
         self.banner = Banner()
         self.body.addWidget(self.banner)
@@ -118,6 +119,7 @@ class ArrheniusPage(Page):
     def clear(self):
         self.table.clearContents()
         self.table.setRowCount(ROWS)
+        self._source_note = ""
         self.banner.hide()
         self._stale()
 
@@ -168,10 +170,13 @@ class ArrheniusPage(Page):
         """接收 EIS 拟合页送来的电阻：dict(temps, columns, names)。"""
         self.set_data(info["temps"], info["columns"], info["names"])
         miss = sum(t is None for t in info["temps"])
-        self.banner.show_message(
+        self._source_note = (
             f"已填入 EIS 拟合的 {len(info['temps'])} 条结果。" +
             (f"有 {miss} 条从文件名里认不出温度，<b>请在第一列填上</b>（鼠标停在格子上可以看到是哪个文件）。" if miss
-             else "温度是从文件名里认的，<b>请核对第一列</b>。"),
+             else "温度是从文件名里认的，<b>请核对第一列</b>。")
+        )
+        self.banner.show_message(
+            self._source_note,
             "warn" if miss else "info", [("← 返回 EIS 拟合", self.back_to_fit.emit)])
 
     def _read(self):
@@ -262,6 +267,9 @@ class ArrheniusPage(Page):
             apply_cjk_font(self.fig)
             self.canvas.draw()
 
+    def redraw_figure(self):
+        self._draw()
+
     def theme_changed(self):
         self._draw()
 
@@ -285,6 +293,97 @@ class ArrheniusPage(Page):
         self.banner.show_message(f"<b>导出完成</b>：{out[0]}，以及同名的 PNG 图", "success",
                                  [("打开所在文件夹", lambda: reveal_in_explorer(out[0]))])
         self.status.emit("活化能：已导出")
+
+    # ------------------------------------------------------------ 工程保存 / 恢复
+    def project_state(self, ref):
+        ncol = self.table.columnCount()
+        rows, tips = [], []
+        last_nonempty = -1
+        for i in range(self.table.rowCount()):
+            row = [self.table.item(i, j).text().strip() if self.table.item(i, j) else "" for j in range(ncol)]
+            tip = self.table.item(i, 0).toolTip() if self.table.item(i, 0) else ""
+            if any(row) or tip:
+                last_nonempty = i
+            rows.append(row)
+            tips.append(tip)
+        rows = rows[:last_nonempty + 1]
+        tips = tips[:last_nonempty + 1]
+        if not rows and not self._source_note:
+            return None
+        return {
+            "headers": self.names(),
+            "rows": rows,
+            "tips": tips,
+            "source_note": self._source_note,
+            "form": str(self.cb_form.currentData() or "1/R"),
+        }
+
+    def reset_project_state(self):
+        self.table.blockSignals(True)
+        self.table.clearContents()
+        self._set_headers(["Rsei", "Rct"])
+        self.table.setRowCount(ROWS)
+        self.table.blockSignals(False)
+        self._source_note = ""
+        self.results = []
+        self.txt.setPlainText("尚未计算。")
+        self.bt_save.setEnabled(False)
+        self.banner.hide()
+        self.cb_form.blockSignals(True)
+        k = self.cb_form.findData(self.settings.value("arrhenius/form", "1/R"))
+        self.cb_form.setCurrentIndex(max(k, 0))
+        self.cb_form.blockSignals(False)
+        self._draw()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        form = state.get("form", "1/R")
+        idx = self.cb_form.findData(form)
+        self.cb_form.blockSignals(True)
+        if idx >= 0:
+            self.cb_form.setCurrentIndex(idx)
+        else:
+            self.cb_form.setCurrentIndex(0)
+            notes.append("活化能：公式形式无效，已用默认")
+        self.cb_form.blockSignals(False)
+
+        headers = state.get("headers")
+        if isinstance(headers, list) and headers and all(isinstance(h, str) and h.strip() for h in headers):
+            col_names = [h.strip() for h in headers]
+        else:
+            col_names = ["Rsei", "Rct"]
+            if headers is not None:
+                notes.append("活化能：列名无效，已用默认")
+
+        raw_rows = state.get("rows")
+        raw_tips = state.get("tips") if isinstance(state.get("tips"), list) else []
+        rows = raw_rows if isinstance(raw_rows, list) else []
+        self.table.blockSignals(True)
+        self._set_headers(col_names)
+        self.table.setRowCount(max(ROWS, len(rows)))
+        ncol = 1 + len(col_names)
+        for i, row in enumerate(rows):
+            if not isinstance(row, list):
+                continue
+            tip = str(raw_tips[i]) if i < len(raw_tips) and raw_tips[i] is not None else ""
+            for j in range(min(ncol, len(row))):
+                val = row[j]
+                txt = "" if val is None else str(val)
+                it = QtWidgets.QTableWidgetItem(txt)
+                if tip:
+                    it.setToolTip(tip)
+                self.table.setItem(i, j, it)
+        self.table.blockSignals(False)
+
+        src_note = state.get("source_note")
+        if isinstance(src_note, str) and src_note.strip():
+            self._source_note = src_note
+            self.banner.show_message(self._source_note, "info")
+        return notes
 
 
 def _number(text):

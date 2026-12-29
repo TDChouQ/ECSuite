@@ -183,6 +183,7 @@ def draw_residual(ax, r: KKResult, colors=("#2563EB", "#DC2626")):
 def save_overview(path, spectra, results):
     """总览图：横轴频率、纵轴谱序号，颜色是严格一遍的残差大小，超限的点画圈。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .figio import savefig
     from matplotlib.figure import Figure
     from .eisfit.export import apply_cjk_font
     fig = Figure(figsize=(7, 5), dpi=150)
@@ -207,4 +208,4 @@ def save_overview(path, spectra, results):
     apply_cjk_font(fig)
     fig.tight_layout()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    fig.savefig(path)
+    savefig(fig, path)

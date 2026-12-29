@@ -21,6 +21,7 @@ import os
 import re
 import tempfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib
@@ -30,8 +31,9 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from ... import __version__ as ECSUITE_VERSION
-from .. import origin_export
+from .. import describe, origin_export
 from ..eisfit.export import apply_cjk_font
+from ..figio import savefig
 from . import plots
 from .analysis import CE_MODE_LABELS, COLUMNS, capacity_for_plot
 from .project import AnalysisOptions, CellResult
@@ -242,17 +244,18 @@ def _png(path: Path, draw, size=(7.2, 4.8)):
     with matplotlib.rc_context({"axes.unicode_minus": False}):
         draw(fig)
         apply_cjk_font(fig)
-        fig.savefig(path, dpi=150, facecolor=fig.get_facecolor())
+        savefig(fig, path, dpi=150, facecolor=fig.get_facecolor())
 
 
 # ------------------------------------------------------------------ Origin 数据
 def pack_origin_data(results: list[CellResult]) -> dict:
     files = []
+    colors = plots.file_colors(results)
     for i, r in enumerate(results, 1):
         df = r.summary
         spec = bool(r.mass)
         item = {
-            "index": i, "name": r.name, "unit": r.cap_unit,
+            "index": i, "name": r.name, "unit": r.cap_unit, "color": colors[i - 1],
             "cycle": _clean(df["cycle"]),
             "chg": _clean(capacity_for_plot(df, "chg", spec)),         # 最后一圈没跑完的半圈不画
             "dchg": _clean(capacity_for_plot(df, "dchg", spec)),
@@ -290,6 +293,8 @@ def export_cycler(results: list[CellResult], out_zip, opts: AnalysisOptions, *, 
                   log=print, title: str | None = None) -> Path:
     if not results:
         raise ValueError("没有可导出的数据。")
+    # 先把颜色定下来：单个文件的图、只含部分文件的倍率图和对比图用同一种颜色
+    results = [replace(r, settings=r.settings.copy(color=c)) for r, c in zip(results, plots.file_colors(results))]
     out = Path(out_zip)
     out.parent.mkdir(parents=True, exist_ok=True)
     root = f"{_safe(title or out.stem)}"
@@ -361,6 +366,8 @@ def export_cycler(results: list[CellResult], out_zip, opts: AnalysisOptions, *, 
 
         with open(work / "设置.txt", "w", encoding="utf-8-sig", newline="\r\n") as fh:
             fh.write("\n".join(settings_lines(results, opts)) + "\n")
+
+        describe.attach(work, log, describe.cycler, results, opts)
 
         if origin:
             origin_export.write_origin_package(str(work), pack_origin_data(results),

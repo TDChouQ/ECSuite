@@ -61,6 +61,7 @@ class CellSettings:
     retention_ref: int = 1          # 参考圈（从 1 起）
     rate_label_map: dict = field(default_factory=dict)   # 自动倍率标签 → 用户改的标签
     peak_windows: list | None = None                      # 用户改过的 dQ/dV 峰窗口（PeakWindow 列表）
+    color: str = ""                                       # 这个文件在各张图里的颜色（#RRGGBB）；空 = 按顺序自动给
 
     @classmethod
     def from_cell(cls, cell: CellData) -> "CellSettings":

@@ -178,6 +178,9 @@ class DiffusionPage(Page):
             diffusion.draw_fit(self.fig, self.result, theme.plot_colors())
             self.canvas.draw()
 
+    def redraw_figure(self):
+        self._draw()
+
     def theme_changed(self):
         self._draw()
 
@@ -195,3 +198,57 @@ class DiffusionPage(Page):
             Msg.info(self, f"图像已保存到：\n{p}")
         except Exception as e:
             Msg.error(self, f"保存图像失败：{e}")
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self, ref):
+        extrema = self.ed_extrema.path()
+        vals = {
+            "v": self.ed_v.text().strip(),
+            "seg": self.ed_seg.text().strip(),
+            "n": self.ed_n.text().strip(),
+            "A": self.ed_A.text().strip(),
+            "C": self.ed_C.text().strip(),
+        }
+        if not extrema and not any(vals[k] for k in ("v", "seg", "A", "C")):
+            return None
+        return {"extrema": ref(extrema, kind="file") if extrema else None, **vals}
+
+    def reset_project_state(self):
+        self.result = None
+        if self.canvas is not None:
+            self.canvas.hide()
+        self.placeholder.show()
+        self.txt.setPlainText("尚未计算。")
+        self.bt_save.setEnabled(False)
+        self.banner.hide()
+        self.ed_extrema.clear()
+        s = self.settings
+        self.ed_n.setText(s.value("diff/n", "1"))
+        self.ed_A.setText(s.value("diff/A", ""))
+        self.ed_C.setText(s.value("diff/C", ""))
+        self.ed_v.setText(s.value("diff/v", ""))
+        self.ed_seg.setText(s.value("diff/seg", ""))
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+        fid = state.get("extrema")
+        if fid is not None:
+            if isinstance(fid, str) and fid in paths:
+                self.ed_extrema.setText(paths[fid])
+            else:
+                notes.append(f"扩散系数：找不到极值文件（{fid}），已跳过")
+        for key, label, ed in (("v", "扫速列表", self.ed_v), ("seg", "Segment 编号", self.ed_seg),
+                               ("n", "电子转移数 n", self.ed_n), ("A", "电极面积 A", self.ed_A),
+                               ("C", "浓度 C", self.ed_C)):
+            if key in state:
+                val = state[key]
+                if val is None:
+                    ed.setText("")
+                elif isinstance(val, (str, int, float)) and not isinstance(val, bool):
+                    ed.setText(str(val))
+                else:
+                    notes.append(f"扩散系数：{label}无效，已用默认")
+        return notes

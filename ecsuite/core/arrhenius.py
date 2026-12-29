@@ -142,16 +142,19 @@ def export(path_xlsx, results):
     """写 Excel（活化能 / 数据点 / 说明）和同名 PNG。返回两个路径。"""
     import pandas as pd
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from . import describe
+    from .figio import savefig
     from matplotlib.figure import Figure
     from .eisfit.export import apply_cjk_font
     with pd.ExcelWriter(path_xlsx) as w:
         for name, df in frames(results).items():
             df.to_excel(w, sheet_name=name, index=False)
+        pd.DataFrame({"数据处理方法说明": describe.arrhenius(results).splitlines()}).to_excel(w, sheet_name="方法说明", index=False)
     fig = Figure(figsize=(5.4, 4.4), dpi=300)
     FigureCanvasAgg(fig)
     draw(fig.add_subplot(111), results)
     apply_cjk_font(fig)
     fig.tight_layout()
     png = re.sub(r"\.xlsx$", "", str(path_xlsx), flags=re.I) + ".png"
-    fig.savefig(png)
+    savefig(fig, png)
     return [str(path_xlsx), png]

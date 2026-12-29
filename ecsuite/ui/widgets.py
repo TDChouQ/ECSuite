@@ -415,6 +415,14 @@ def _icon_path(kind, r):
         path.cubicTo(P(0.40, 0.72), P(0.20, 0.36), P(0.44, 0.12))
         path.cubicTo(P(0.08, 0.20), P(0.06, 0.74), P(0.44, 0.88))
         path.cubicTo(P(0.60, 0.92), P(0.74, 0.80), P(0.80, 0.62))
+    elif kind == "project":          # 文件夹图标（工程文件）
+        path.moveTo(P(0.08, 0.24))
+        path.lineTo(P(0.38, 0.24))
+        path.lineTo(P(0.48, 0.34))
+        path.lineTo(P(0.92, 0.34))
+        path.lineTo(P(0.92, 0.84))
+        path.lineTo(P(0.08, 0.84))
+        path.closeSubpath()
     return path
 
 
@@ -425,7 +433,7 @@ class NavButton(QtWidgets.QAbstractButton):
         self.setText(text)
         self.setCheckable(checkable)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(38)
+        self.setFixedHeight(34)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self._hover = False
 

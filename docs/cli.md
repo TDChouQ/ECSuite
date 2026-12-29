@@ -24,6 +24,8 @@
 - 退出码：0 成功，1 运行出错（文件不存在、输出已存在、参数值不合理等），2 命令写法错误（没有这个命令或选项）。
 - 算不出来的数是 `null`，不会写成 0。
 - 原始数据只读。输出已经存在时报错，不覆盖；确实要覆盖时加 `--overwrite`。
+- 有图的命令（`cv-map`、`cv-kinetics`、`eis-drt`、`drt`、`kk`、`fit`、`arrhenius`、`cycler`）可以加 `--paper pdf`、`--paper svg` 或 `--paper pdf,svg`，每张图再存一份论文尺寸的矢量图，文件名带 `_论文图`。
+- `cv-kinetics`、`eis-drt`、`drt`、`fit`、`cycler` 的压缩包里有 `数据处理方法说明.txt`，是按这次设置写的方法描述。
 - `fit`、`kk`、`arrhenius`、`cycler`、`diffusion` 不给 `-o` 时只返回结果，不写文件；其他要写文件的命令必须用 `-o` 指定输出文件夹。
 
 每条命令都能用的选项：

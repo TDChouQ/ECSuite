@@ -340,6 +340,7 @@ def export_cv_map(loops, out_dir, name, log=print) -> dict:
     """导出 out_dir/<name>_CV热图.zip：CV_map.xlsx、CV_map.png、origin/CV_Origin.py。返回 dict(zip_path, segs, rates, notes)。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
+    from .figio import savefig
     from .origin_export import write_origin_package
 
     m = build_map(loops)
@@ -370,7 +371,7 @@ def export_cv_map(loops, out_dir, name, log=print) -> dict:
         fig = Figure(figsize=(14, 4.2), layout="constrained")
         FigureCanvasAgg(fig)
         draw_map(fig, m)
-        fig.savefig(tmp / "CV_map.png", dpi=200)
+        savefig(fig, tmp / "CV_map.png", dpi=200)
         write_origin_package(str(tmp), pack_origin(m), template="cv_origin_script.py",
                              script_name=SCRIPT_NAME, readme_text=README_TEXT)
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:

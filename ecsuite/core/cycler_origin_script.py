@@ -138,7 +138,7 @@ def build_project(op, data):
         gp = new_graph("循环性能", template="doubley")
         g1, g2 = gp[0], gp[1]
         for i, (f, w) in enumerate(zip(files, sheets)):
-            col = PALETTE[i % len(PALETTE)]
+            col = f.get("color") or PALETTE[i % len(PALETTE)]
             p = g1.add_plot(w, coly=1, colx=0, type="s")
             p.color = col
             p.set_cmd("-k 2", "-z 5")
@@ -172,7 +172,7 @@ def build_project(op, data):
         gl = gp[0]
         for i, (f, w) in enumerate(rate_files):
             p = gl.add_plot(w, coly=6, colx=0, type="s")
-            p.color = PALETTE[i % len(PALETTE)]
+            p.color = f.get("color") or PALETTE[i % len(PALETTE)]
             p.set_cmd("-k 2", "-z 6")
         gl.rescale()
         gl.axis("x").title = "Cycle number"
@@ -205,7 +205,7 @@ def build_project(op, data):
             lo, hi = cycles[0], cycles[-1]
             for j, c in enumerate(items):
                 p = gl.add_plot(w, coly=2 * j + 1, colx=2 * j, type="l")
-                p.color = PALETTE[0] if hi == lo else viridis(0.92 * (c["cycle"] - lo) / (hi - lo))
+                p.color = (f.get("color") or PALETTE[0]) if hi == lo else viridis(0.92 * (c["cycle"] - lo) / (hi - lo))
                 p.set_cmd("-w 800")
             gl.rescale()
             gl.axis("x").title = gtitle_x if gtitle_x else "Capacity (%s)" % f["unit"].replace("mAh/g", "mAh g\\+(-1)")
@@ -309,8 +309,8 @@ def build_project(op, data):
         gl = gp[0]
         for j, k in enumerate(kinds):
             p = gl.add_plot(w, coly=4 * j + 1, colx=4 * j, type="y")
-            p.color = PALETTE[j]
-            p.set_cmd("-k 1" if k == "放电" else "-k 2", "-z 6", "-w 600")
+            p.color = f.get("color") or PALETTE[j]              # 充电、放电用实心 / 空心区分
+            p.set_cmd("-k 1" if k == "放电" else "-k 2", "-z 6", "-w 600", "-kf 0" if k == "放电" else "-kf 1")
         gl.rescale()
         gl.axis("x").title = "Voltage (V)"
         gl.axis("y").title = "log\\-(10) D (cm\\+(2) s\\+(-1))"

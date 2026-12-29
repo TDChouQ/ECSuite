@@ -26,6 +26,7 @@ from PyQt5 import QtCore, QtWidgets
 from ..core.eisfit.circuit import Spectrum, TEMPLATES
 from ..core.eisfit.fit import FitResult
 from ..core.eisfit.export import apply_cjk_font
+from ..core.figio import AUX
 from . import theme
 
 _PLOT_RC = {"axes.unicode_minus": False}     # 中文字体见 apply_cjk_font（不改全局字体设置）
@@ -199,10 +200,10 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
                 ax_ny.scatter(
                     z_re[valid_splits], neg_im[valid_splits], s=66, marker="D",
                     color=c_split, edgecolors=c["text"], linewidths=1.0,
-                    label="分界点（可拖动）", zorder=6,
+                    label="分界点（可拖动）", zorder=6, gid=AUX,
                 )
                 for k, s_idx in enumerate(valid_splits, start=1):
-                    ax_ny.axvline(z_re[s_idx], color=c_split, linestyle="--", linewidth=1.0, alpha=0.85, zorder=1)
+                    ax_ny.axvline(z_re[s_idx], color=c_split, linestyle="--", linewidth=1.0, alpha=0.85, zorder=1, gid=AUX)
                     ax_ny.annotate(
                         f"S{k}",
                         xy=(z_re[s_idx], neg_im[s_idx]),
@@ -213,6 +214,7 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
                         fontweight="bold",
                         color=c_split,
                         zorder=7,
+                        gid=AUX,
                     )
 
             _style_axis(ax_ny, c)
@@ -238,7 +240,7 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
             )
             short_name = spec.name if len(spec.name) <= 22 else spec.name[:19] + "…"
             st_tag = f" · {res.status}" if res is not None else ""
-            ax_ny.set_title(f"Nyquist — {short_name}{v_tag}{st_tag}", fontsize=9.0, pad=6)
+            ax_ny.set_title(f"Nyquist — {short_name}{v_tag}{st_tag}", fontsize=9.0, pad=6, gid=AUX)
             _style_legend(ax_ny, c, fontsize=7.8, loc="best")
 
             # ---- Bode（|Z| + 相位双纵轴）
@@ -253,7 +255,7 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
             _style_axis(ax_bode, c)
             ax_bode.set_ylabel("|Z| / Ω", fontsize=8.5, color=c_data)
             ax_bode.tick_params(axis="y", labelcolor=c_data)
-            ax_bode.set_title("Bode（|Z| 与相位）", fontsize=9.2)
+            ax_bode.set_title("Bode（|Z| 与相位）", fontsize=9.2, gid=AUX)
 
             ax_ph = ax_bode.twinx()
             ax_ph.set_facecolor("none")
@@ -280,7 +282,7 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
                 )
                 _style_legend(ax_res, c, fontsize=7.5, loc="best")
                 rms_str = f"（RMS {res.rms_pct:.2f}%）" if math.isfinite(res.rms_pct) else ""
-                ax_res.set_title(f"相对残差{rms_str}", fontsize=9.2)
+                ax_res.set_title(f"相对残差{rms_str}", fontsize=9.2, gid=AUX)
             else:
                 ax_res.set_xscale("log")
                 if freq.size >= 2:
@@ -296,6 +298,8 @@ class SpectrumPlotCanvas(FigureCanvasQTAgg):
 
             self.fig.subplots_adjust(left=0.09, right=0.91, top=0.92, bottom=0.11)
             self.draw_idle()
+
+    redraw_figure = redraw                  # 右键菜单换浅色重画时用，见 figure_menu.py
 
     # ---- 分界点拖动（吸附到最近数据点）
     def _on_press(self, event) -> None:
@@ -514,11 +518,13 @@ class TrendPlotCanvas(FigureCanvasQTAgg):
             _style_axis(ax, c)
             ax.set_xlabel("电位 E / V" if has_voltage else "测量序号", fontsize=9.5)
             ax.set_ylabel("参数值", fontsize=9.5)
-            ax.set_title("拟合参数趋势（点击数据点可跳转到对应谱）", fontsize=10)
+            ax.set_title("拟合参数趋势（点击数据点可跳转到对应谱）", fontsize=10, gid=AUX)
             if plotted:
                 _style_legend(ax, c, fontsize=8.5, loc="best", ncol=2 if len(self._selected_params) > 3 else 1)
             self.fig.subplots_adjust(left=0.11, right=0.96, top=0.90, bottom=0.12)
             self.draw_idle()
+
+    redraw_figure = redraw
 
     def _on_click(self, event) -> None:
         if event.button != 1 or event.inaxes is not self._ax or not self._pick_points:

@@ -15,7 +15,32 @@ from .analysis import capacity_for_plot
 
 KIND_LABELS = {"charge": "充电", "discharge": "放电"}
 PALETTE = ["#2F6FED", "#E64B35", "#00A087", "#B7791F", "#7E6148", "#8491B4", "#DC0000", "#4DBBD5"]
+COLOR_NAMES = dict(zip(PALETTE, ("蓝", "橙红", "绿", "土黄", "棕", "灰蓝", "大红", "浅蓝")))
 PRINT_STYLE = {"card": "#FFFFFF", "text": "#1F2328", "border": "#D0D7DE", "border_strong": "#8C959F"}
+
+
+def next_color(used) -> str:
+    """给新加的文件挑颜色：调色板里用得最少的，一样少就取靠前的。"""
+    used = [str(c).upper() for c in used if c]
+    return min(PALETTE, key=lambda c: (used.count(c), PALETTE.index(c)))
+
+
+def file_colors(results) -> list[str]:
+    """每个文件的颜色：设了就用设的，没设的按顺序补，同一批里尽量不重复。"""
+    out, used = [], [r.settings.color for r in results if r.settings.color]
+    for r in results:
+        c = r.settings.color or next_color(used)
+        if not r.settings.color:
+            used.append(c)
+        out.append(c)
+    return out
+
+
+def _shades(color, cycles):
+    """多个文件、每个文件又有好几圈：用文件自己的颜色，圈数越靠后越浅。"""
+    from matplotlib.colors import to_rgb
+    rgb, n = np.array(to_rgb(color)), max(len(cycles) - 1, 1)
+    return {c: tuple(rgb + (1 - rgb) * 0.6 * k / n) for k, c in enumerate(cycles)}
 
 
 def _style(ax, st):
@@ -103,8 +128,6 @@ def auto_vrange(pairs, frac=0.03, margin=0.05):
 
 
 def _cycle_colors(cycles):
-    if len(cycles) <= 1:
-        return {c: PALETTE[0] for c in cycles}
     norm = Normalize(min(cycles), max(cycles))
     return {c: cm.viridis(norm(c) * 0.92) for c in cycles}
 
@@ -125,8 +148,8 @@ def draw_cycling(fig, results, style=None, show_charge=True, show_discharge=True
     ax2 = ax.twinx() if show_ce else None
     if ax2 is not None:
         _style(ax2, st)
-    for i, r in enumerate(results):
-        df, col = r.summary, PALETTE[i % len(PALETTE)]
+    for r, col in zip(results, file_colors(results)):
+        df = r.summary
         x = df["cycle"].to_numpy()
         spec = bool(r.mass)
         pre = f"{r.name} " if len(results) > 1 else ""
@@ -165,8 +188,8 @@ def draw_rate(fig, results, style=None):
         return _message(fig, st, "没有数据")
     ax = fig.add_subplot(111)
     _style(ax, st)
-    for i, r in enumerate(results):
-        df, col = r.summary, PALETTE[i % len(PALETTE)]
+    for r, col in zip(results, file_colors(results)):
+        df = r.summary
         ax.plot(df["cycle"], df["rev"], "o", ms=4, color=col, label=r.name)
     ax.set_xlabel("循环圈数")
     ax.set_ylabel(_cap_label(results).replace("比容量", "可逆比容量").replace("容量 (mAh)", "可逆容量 (mAh)"))
@@ -193,14 +216,14 @@ def _overlay(fig, results, getter, xlab, ylab, style, xlim=None):
     _style(ax, st)
     multi = len(results) > 1
     seen = set()
-    for i, r in enumerate(results):
+    for i, (r, fcol) in enumerate(zip(results, file_colors(results))):
         curves = getter(r)
-        cols = _cycle_colors(sorted({c.cycle for c in curves}))
+        cycles = sorted({c.cycle for c in curves})
+        cols = _shades(fcol, cycles) if multi or len(cycles) == 1 else _cycle_colors(cycles)
         ls = ["-", "--", ":", "-."][i % 4] if multi else "-"
         for c in curves:
-            col = PALETTE[i % len(PALETTE)] if multi and len(cols) == 1 else cols[c.cycle]
             lab = (f"{r.name} " if multi else "") + f"第 {c.cycle} 圈"
-            ax.plot(c.x if hasattr(c, "x") else c.v, c.y if hasattr(c, "y") else c.d, ls, lw=1.2, color=col,
+            ax.plot(c.x if hasattr(c, "x") else c.v, c.y if hasattr(c, "y") else c.d, ls, lw=1.2, color=cols[c.cycle],
                     label=None if lab in seen else lab)
             seen.add(lab)
     ax.set_xlabel(xlab)
@@ -305,13 +328,13 @@ def draw_gitt(fig, results, style=None, x_axis="voltage"):
         _style(ax, st)
     r0 = results[0]
     t, v = voltage_time(r0.cell)
-    ax0.plot(t, v, lw=0.7, color=PALETTE[0])
+    colors = file_colors(results)
+    ax0.plot(t, v, lw=0.7, color=colors[0])
     ax0.set_xlabel("时间 (h)"); ax0.set_ylabel("电压 (V)")
     ax0.set_title(r0.name if len(results) == 1 else f"{r0.name}（第一个文件）", fontsize=9)
     xcol = "Es (V)" if x_axis == "voltage" else "比容量 (mAh/g)"
-    for i, r in enumerate(results):
+    for r, col in zip(results, colors):
         df = r.gitt
-        col = PALETTE[i % len(PALETTE)]
         pre = f"{r.name} " if len(results) > 1 else ""
         for kind, mk in (("放电", "s"), ("充电", "o")):
             d = df[df["方向"] == kind]

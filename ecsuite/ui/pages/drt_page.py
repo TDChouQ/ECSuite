@@ -97,6 +97,8 @@ class DRTPage(Page):
         self.last_zip = None
         self._zip_user_set = False
         self._manifest = None
+        self._from_eis_link = False
+        self._pending_link_state = None
         self.setAcceptDrops(True)
 
         self.link_banner = Banner()
@@ -313,11 +315,16 @@ class DRTPage(Page):
     # ---------- 联动
     def receive_link(self, info):
         """从原位 EIS 分段页送来的结果：填入文件夹、打开子文件夹和汇总图表。"""
+        pending = self._pending_link_state
+        self._pending_link_state = None
+        self._from_eis_link = True
         self._zip_user_set = False
         for ck in self.ck_groups.values():
             ck.setChecked(True)
         self.ed_in.setText(info["drt_dir"])
         self._on_input_changed()
+        if isinstance(pending, dict):
+            self._apply_link_pending(pending)
         g = info["by_group"]
         extra = f"；另有 {info['skipped']} 段缺少三列数据未送入" if info.get("skipped") else ""
         self.link_banner.show_message(
@@ -325,6 +332,25 @@ class DRTPage(Page):
             f"（initial {g['initial']} / charge {g['charge']} / discharge {g['discharge']}）{extra}。"
             "确认参数后点“开始处理”。", "info", [("← 返回 EIS 分段", self.back_to_eis.emit)])
         self.banner.hide()
+
+    def _apply_link_pending(self, pending: dict):
+        """重新从分段页送入后，恢复之前工程里保存的分组勾选和汇总选项。"""
+        groups = pending.get("groups")
+        if isinstance(groups, dict):
+            for g, ck in self.ck_groups.items():
+                if g in groups and isinstance(groups[g], bool):
+                    ck.blockSignals(True)
+                    ck.setChecked(groups[g])
+                    ck.blockSignals(False)
+        for key, sw in (("recursive", self.sw_rec), ("insitu_summary", self.sw_sum)):
+            if isinstance(pending.get(key), bool):
+                sw.blockSignals(True)
+                sw.setChecked(pending[key])
+                sw.blockSignals(False)
+        if pending.get("zip_user_set") and isinstance(pending.get("zip_path"), str) and pending["zip_path"]:
+            self._zip_user_set = True
+            self.ed_zip.setText(pending["zip_path"])
+        self._on_input_changed()
 
     def _selected_groups(self):
         if self._manifest is None or not self.sw_rec.isChecked():
@@ -364,6 +390,9 @@ class DRTPage(Page):
                 w.blockSignals(True); w.setChecked(on); w.blockSignals(False)
             if not linked:
                 self.link_banner.hide()
+                if self.sender() is self.ed_in:
+                    self._from_eis_link = False
+                    self._pending_link_state = None
         self.group_row.setVisible(linked and self.sw_rec.isChecked())
         if not folder:
             self.lb_count.setObjectName(""); self.lb_count.setText("尚未选择")
@@ -503,3 +532,198 @@ class DRTPage(Page):
         if self.is_running():
             self.worker.stop()
             self.worker.wait(30000)
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self, ref):
+        folder = self.ed_in.path()
+        if not folder and self._pending_link_state is None:
+            return None
+        def _safe_float_or_str(text):
+            s = text.strip()
+            try:
+                v = float(s)
+                return v if v == v and abs(v) != float("inf") else s
+            except ValueError:
+                return s
+        return {
+            "input_dir": ref(folder, kind="dir") if folder else None,
+            "from_eis_link": bool(self._from_eis_link or self._manifest is not None),
+            "ext": self.cb_ext.currentText(),
+            "recursive": bool(self.sw_rec.isChecked()),
+            "groups": {g: bool(ck.isChecked()) for g, ck in self.ck_groups.items()},
+            "params": {
+                "discretization": self.cb_disc.currentText(),
+                "data_used": self.cb_data.currentText(),
+                "induct_idx": int(self.cb_ind.currentIndex()),
+                "derivative": self.cb_der.currentText(),
+                "param_select": self.cb_lam.currentText(),
+                "lambda_reg": _safe_float_or_str(self.ed_lam.text()),
+                "rbf_shape": self.cb_shape.currentText(),
+                "fwhm": _safe_float_or_str(self.ed_fwhm.text()),
+                "tau_grid": self.cb_tau.currentData(),
+            },
+            "zip_path": self.ed_zip.text().strip(),
+            "zip_user_set": bool(self._zip_user_set),
+            "include_raw": bool(self.sw_raw.isChecked()),
+            "insitu_summary": bool(self.sw_sum.isChecked()),
+            "origin": bool(self.sw_origin.isChecked()),
+        }
+
+    def reset_project_state(self):
+        self._from_eis_link = False
+        self._pending_link_state = None
+        self._zip_user_set = False
+        self._manifest = None
+        self.last_zip = None
+        self.bt_open.setEnabled(False)
+        self.banner.hide()
+        self.link_banner.hide()
+        self.pbar.setRange(0, 1)
+        self.pbar.setValue(0)
+        self.lb_prog.setText("")
+        self.ed_in.blockSignals(True)
+        self.ed_in.clear()
+        self.ed_in.blockSignals(False)
+        self.ed_zip.clear()
+        for ck in self.ck_groups.values():
+            ck.blockSignals(True)
+            ck.setChecked(True)
+            ck.blockSignals(False)
+        for sw in (self.sw_rec, self.sw_sum):
+            sw.blockSignals(True)
+            sw.setChecked(False)
+            sw.blockSignals(False)
+        self._load_settings()
+        self._on_input_changed()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        d = DRTParams()
+        p = state.get("params") if isinstance(state.get("params"), dict) else {}
+        disc = p.get("discretization", d.discretization)
+        if disc not in DISCRETIZATIONS:
+            notes.append("DRT：离散方法无效，已用默认")
+            disc = d.discretization
+        data_used = p.get("data_used", d.data_used)
+        if data_used not in DATA_USED:
+            notes.append("DRT：使用数据选项无效，已用默认")
+            data_used = d.data_used
+        ind_idx = p.get("induct_idx", d.induct_idx)
+        if isinstance(ind_idx, bool) or not isinstance(ind_idx, int) or not (0 <= ind_idx < len(INDUCTANCE)):
+            notes.append("DRT：电感处理选项无效，已用默认")
+            ind_idx = d.induct_idx
+        deriv = p.get("derivative", d.derivative)
+        if deriv not in DERIVATIVES:
+            notes.append("DRT：正则化导数无效，已用默认")
+            deriv = d.derivative
+        lam_m = p.get("param_select", d.param_select)
+        if lam_m not in LAMBDA_METHODS:
+            notes.append("DRT：λ 选择方法无效，已用默认")
+            lam_m = d.param_select
+        lam_raw = p.get("lambda_reg", d.lambda_reg)
+        try:
+            lam_val = float(lam_raw)
+            if not (lam_val == lam_val and abs(lam_val) != float("inf") and lam_val >= 0):
+                raise ValueError
+        except (TypeError, ValueError):
+            notes.append("DRT：λ 数值无效，已用默认")
+            lam_val = d.lambda_reg
+        rbf_shape = p.get("rbf_shape", d.rbf_shape)
+        if rbf_shape not in RBF_SHAPES:
+            notes.append("DRT：RBF 形状控制无效，已用默认")
+            rbf_shape = d.rbf_shape
+        fwhm_raw = p.get("fwhm", d.fwhm)
+        try:
+            fwhm_val = float(fwhm_raw)
+            if not (fwhm_val == fwhm_val and abs(fwhm_val) != float("inf") and fwhm_val > 0):
+                raise ValueError
+        except (TypeError, ValueError):
+            notes.append("DRT：FWHM 数值无效，已用默认")
+            fwhm_val = d.fwhm
+        tau_grid = p.get("tau_grid", d.tau_grid)
+        if tau_grid not in TAU_GRIDS:
+            notes.append("DRT：τ 网格无效，已用默认")
+            tau_grid = d.tau_grid
+
+        self._apply_params(DRTParams(
+            discretization=disc, data_used=data_used, induct_idx=ind_idx, derivative=deriv,
+            param_select=lam_m, lambda_reg=lam_val, rbf_shape=rbf_shape, fwhm=fwhm_val, tau_grid=tau_grid,
+        ))
+        self.ed_lam.setEnabled(self.cb_lam.currentText() == "custom")
+
+        ext = state.get("ext", "txt 和 csv")
+        if ext in EXT_CHOICES:
+            self.cb_ext.setCurrentText(ext)
+        else:
+            notes.append("DRT：文件类型无效，已用默认")
+
+        for key, label, sw in (("include_raw", "附上原始数据", self.sw_raw),
+                               ("origin", "输出 Origin 脚本", self.sw_origin)):
+            val = state.get(key)
+            if isinstance(val, bool):
+                sw.setChecked(val)
+            elif val is not None:
+                notes.append(f"DRT：{label}设置无效，已用默认")
+
+        groups_state = state.get("groups") if isinstance(state.get("groups"), dict) else {}
+        for g, ck in self.ck_groups.items():
+            if g in groups_state:
+                if isinstance(groups_state[g], bool):
+                    ck.blockSignals(True)
+                    ck.setChecked(groups_state[g])
+                    ck.blockSignals(False)
+                else:
+                    notes.append(f"DRT：分组 {g} 勾选无效，已用默认")
+
+        rec_val = state.get("recursive")
+        sum_val = state.get("insitu_summary")
+        zip_path = state.get("zip_path") if isinstance(state.get("zip_path"), str) else ""
+        zip_user = bool(state.get("zip_user_set", False))
+        from_link = bool(state.get("from_eis_link", False))
+
+        fid = state.get("input_dir")
+        if fid is not None and isinstance(fid, str) and fid in paths:
+            self._zip_user_set = zip_user
+            self._from_eis_link = from_link
+            self.ed_in.setText(paths[fid])
+            if isinstance(rec_val, bool):
+                self.sw_rec.blockSignals(True)
+                self.sw_rec.setChecked(rec_val)
+                self.sw_rec.blockSignals(False)
+            if isinstance(sum_val, bool):
+                self.sw_sum.blockSignals(True)
+                self.sw_sum.setChecked(sum_val)
+                self.sw_sum.blockSignals(False)
+            if zip_path and (zip_user or not self.ed_zip.text().strip()):
+                self.ed_zip.setText(zip_path)
+            self._on_input_changed()
+        else:
+            if isinstance(rec_val, bool):
+                self.sw_rec.blockSignals(True)
+                self.sw_rec.setChecked(rec_val)
+                self.sw_rec.blockSignals(False)
+            if isinstance(sum_val, bool):
+                self.sw_sum.blockSignals(True)
+                self.sw_sum.setChecked(sum_val)
+                self.sw_sum.blockSignals(False)
+            if zip_path:
+                self._zip_user_set = zip_user
+                self.ed_zip.setText(zip_path)
+            if fid is not None or from_link:
+                if from_link:
+                    self._from_eis_link = True
+                    self._pending_link_state = {
+                        "groups": {g: ck.isChecked() for g, ck in self.ck_groups.items()},
+                        "recursive": self.sw_rec.isChecked(),
+                        "insitu_summary": self.sw_sum.isChecked(),
+                        "zip_path": zip_path,
+                        "zip_user_set": zip_user,
+                    }
+                    notes.append("DRT 分析：这些谱来自原位 EIS 分段的临时文件，请在分段页重新送入")
+                else:
+                    notes.append(f"DRT 分析：找不到输入文件夹（{fid}），已跳过")
+        return notes

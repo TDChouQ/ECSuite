@@ -160,7 +160,7 @@ class LoopCard(Card):
                 self._fill()
         self._start(lambda log, progress, should_stop: cv_map.load_loops(files, log=log), done)
 
-    def apply(self):
+    def apply(self, save_settings: bool = True):
         if not self.loops:
             return
         try:
@@ -172,9 +172,10 @@ class LoopCard(Card):
                 notes += cv_map.assign_rates(self.loops, split_numbers(self.ed_rates.text()), [int(c) for c in counts])
             notes += cv_map.pick(self.loops, self.cb_pick.currentData())
             self._note("  ".join(notes) or "已选好。可以在表里改勾选，或直接改某一圈的扫速。")
-            self.settings.setValue("cv/map_rates", self.ed_rates.text().strip())
-            self.settings.setValue("cv/map_counts", self.ed_counts.text().strip())
-            self.settings.setValue("cv/map_pick", self.cb_pick.currentText())
+            if save_settings:
+                self.settings.setValue("cv/map_rates", self.ed_rates.text().strip())
+                self.settings.setValue("cv/map_counts", self.ed_counts.text().strip())
+                self.settings.setValue("cv/map_pick", self.cb_pick.currentText())
         except cv_map.SelectError as e:
             self._note(str(e))
         self._fill()
@@ -275,3 +276,82 @@ class LoopCard(Card):
         loops = [dataclasses.replace(lp) for lp in self.loops]
         self._start(lambda log, progress, should_stop: cv_map.export_cv_map(loops, out_dir, name, log=log),
                     self.exported.emit)
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self) -> dict:
+        loops_data = None
+        if self.loops:
+            loops_data = [
+                {"seg": int(lp.seg), "file": lp.file, "selected": bool(lp.selected), "rate": lp.rate}
+                for lp in self.loops
+            ]
+        return {
+            "rates": self.ed_rates.text().strip(),
+            "counts": self.ed_counts.text().strip(),
+            "pick": self.cb_pick.currentData(),
+            "loaded": bool(self.loops),
+            "loops": loops_data,
+        }
+
+    def reset_project_state(self):
+        self.ed_rates.setText(self.settings.value("cv/map_rates", ""))
+        self.ed_counts.setText(self.settings.value("cv/map_counts", "3"))
+        i = self.cb_pick.findText(self.settings.value("cv/map_pick", PICKS[0][0]))
+        self.cb_pick.setCurrentIndex(max(i, 0))
+        self.clear()
+
+    def load_project_state(self, state, files: list[str]) -> list[str]:
+        notes: list[str] = []
+        if not isinstance(state, dict):
+            return notes
+        rates = state.get("rates", "")
+        if isinstance(rates, str):
+            self.ed_rates.setText(rates)
+        else:
+            notes.append("CV 选圈：扫速设置无效，已用默认")
+        counts = state.get("counts", "")
+        if isinstance(counts, str):
+            self.ed_counts.setText(counts)
+        else:
+            notes.append("CV 选圈：圈数设置无效，已用默认")
+        pick = state.get("pick", "last")
+        idx = self.cb_pick.findData(pick)
+        if idx >= 0:
+            self.cb_pick.setCurrentIndex(idx)
+        else:
+            self.cb_pick.setCurrentIndex(0)
+            notes.append("CV 选圈：选圈方式无效，已用默认")
+
+        if state.get("loaded") and files:
+            saved_loops = state.get("loops") if isinstance(state.get("loops"), list) else None
+            self.clear()
+            self._note("正在读取…")
+
+            def done(loops):
+                self.loops, self.files = loops, list(files)
+                self._rates_read = all(lp.rate is not None for lp in loops)
+                if saved_loops is not None:
+                    by_key = {}
+                    for item in saved_loops:
+                        if isinstance(item, dict) and "seg" in item and "file" in item:
+                            by_key[(int(item["seg"]), str(item["file"]))] = item
+                    for lp in self.loops:
+                        rec = by_key.get((int(lp.seg), lp.file))
+                        if rec is not None:
+                            lp.selected = bool(rec.get("selected", False))
+                            rval = rec.get("rate")
+                            if isinstance(rval, (int, float)) and not isinstance(rval, bool) and rval > 0:
+                                lp.rate = float(rval)
+                            elif rval is None:
+                                lp.rate = None
+                    self._note("已恢复选圈设置。")
+                    self._fill()
+                elif self._rates_read or self.ed_rates.text().strip():
+                    self.apply(save_settings=False)
+                else:
+                    n = sum(lp.complete for lp in loops)
+                    self._note(f"读到 {len(loops)} 段，其中 {n} 圈完整。填好扫速和每个扫速的圈数后点“应用”。")
+                    self._fill()
+
+            self._start(lambda log, progress, should_stop: cv_map.load_loops(files, log=log), done)
+        return notes

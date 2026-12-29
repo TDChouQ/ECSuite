@@ -89,16 +89,17 @@ def selftest(report_path):
             fit_ok = _selftest_fit(tmp, lines)
             cycler_ok = _selftest_cycler(tmp, lines)
             cvmap_ok = _selftest_cvmap(tmp, lines)
+            paper_ok = _selftest_paper(tmp, lines)
 
             from urllib.request import HTTPSHandler      # 检查更新要用；打包漏了 ssl 时这里会失败（不联网）
             https_ok = bool(HTTPSHandler())
             ok = (https_ok and len(res["ok"]) == 7 and not res["failed"] and not missing and methods_ok and fit_ok
-                  and cycler_ok and cvmap_ok)
+                  and cycler_ok and cvmap_ok and paper_ok)
         lines.insert(0, f"{'SELFTEST OK' if ok else 'SELFTEST FAILED'}  ECSuite {__version__}  "
                         f"frozen={getattr(sys, 'frozen', False)}  spectra={len(res['ok'])}/7  "
                         f"files={len(names)}  missing={missing}  methods={'ok' if methods_ok else 'failed'}  "
                         f"fit={'ok' if fit_ok else 'failed'}  cycler={'ok' if cycler_ok else 'failed'}  "
-                        f"cvmap={'ok' if cvmap_ok else 'failed'}  https={'ok' if https_ok else 'failed'}")
+                        f"cvmap={'ok' if cvmap_ok else 'failed'}  paper={'ok' if paper_ok else 'failed'}  https={'ok' if https_ok else 'failed'}")
         code = 0 if ok else 1
     except Exception:
         lines.insert(0, "SELFTEST FAILED\n" + traceback.format_exc())
@@ -237,6 +238,34 @@ def _selftest_cvmap(tmp, lines):
         return False
 
 
+def _selftest_paper(tmp, lines):
+    """自检论文图、方法说明和工程文件：PDF / SVG 模块是用到时才加载的，打包漏了只有真的存一次才知道。"""
+    import os
+    import traceback
+    try:
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from ecsuite.core import describe, figio, project_file
+        from ecsuite.core.drt_options import DRTParams
+        fig = Figure()
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
+        ax.plot([0, 1], [0, 1], label="样品")
+        ax.set_xlabel("比容量 (mAh g$^{-1}$)")
+        ax.legend()
+        sizes = [os.path.getsize(figio.save_paper(fig, os.path.join(tmp, f"paper.{e}"))) for e in ("pdf", "svg", "png", "tif")]
+        text = describe.drt(DRTParams(), "0", 1, (0.1, 1e5))
+        p = os.path.join(tmp, "a" + project_file.EXT)
+        project_file.save_project(p, project_file.build_project(
+            p, domain="ec", instrument="donghua", battery_instrument="land", page="cv", cycler_view="cycling", files={}, pages={}))
+        ok = min(sizes) > 1000 and "【English】" in text and project_file.load_project(p)["page"] == "cv"
+        lines.append(f"paper={'ok' if ok else 'failed'} (sizes={sizes})")
+        return ok
+    except Exception:
+        lines.append("paper=failed\n" + traceback.format_exc())
+        return False
+
+
 def _startup_log(t0, marks):
     """设置了环境变量 ECSUITE_STARTUP_LOG 时，把启动各阶段的耗时写到该文件（检查启动速度用）。"""
     import os
@@ -295,14 +324,20 @@ def main():
         marks.append(("splash_shown", time.perf_counter()))
 
         splash.step("正在加载界面…")
+        from PyQt5 import QtCore
+        from ecsuite.core.project_file import EXT as PROJECT_EXT
         from ecsuite.ui.main_window import MainWindow, make_settings
         from ecsuite.ui.instrument import needs_instrument_chooser, resolve_startup
+        proj_arg = next((a for a in sys.argv[1:] if not a.startswith("-") and a.lower().endswith(PROJECT_EXT)), None)
         settings = make_settings()
-        if needs_instrument_chooser(settings):
-            splash.step("请选择仪器…")
-            splash.close()
-            splash = None
-        inst, domain, battery = resolve_startup(settings)
+        if proj_arg:
+            inst, domain, battery = None, None, None
+        else:
+            if needs_instrument_chooser(settings):
+                splash.step("请选择仪器…")
+                splash.close()
+                splash = None
+            inst, domain, battery = resolve_startup(settings)
         if splash is not None:
             splash.step("正在准备窗口…")
         w = MainWindow(settings=settings, instrument=inst, domain=domain, battery=battery)
@@ -315,6 +350,8 @@ def main():
             w.raise_()
             w.activateWindow()
         marks.append(("window_shown", time.perf_counter()))
+        if proj_arg:
+            QtCore.QTimer.singleShot(0, lambda p=proj_arg: w.project.open_file(p))
         w.updater.start()                           # 稍后在后台检查更新
     except Exception:
         import traceback

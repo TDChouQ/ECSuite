@@ -311,3 +311,70 @@ class CVPage(Page):
     def theme_changed(self):
         self.loop_card.theme_changed()
         self.kin_card.theme_changed()
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self, ref):
+        files = self._resolve_input_files()
+        if not files:
+            return None
+        return {
+            "files": [ref(p, kind="file") for p in files],
+            "out_dir": self.ed_out.path(),
+            "out_auto": bool(getattr(self, "_out_auto", False)),
+            "figs": bool(self.sw_figs.isChecked()),
+            "loop": self.loop_card.project_state(),
+            "kinetics": self.kin_card.project_state(),
+        }
+
+    def reset_project_state(self):
+        self.banner.hide()
+        self.ed_xlsx.clear()
+        self.ed_out.setText(self.settings.value("cv/out_dir", ""))
+        self._out_auto = not self.ed_out.text()
+        self.sw_figs.setChecked(self.settings.value("cv/figs", True, type=bool))
+        self.last_zip = None
+        self.zip_files = []
+        self.last_scan_rate = None
+        self.last_diffusion_info = None
+        self.pbar.setRange(0, 1)
+        self.pbar.setValue(0)
+        self.loop_card.reset_project_state()
+        self.kin_card.reset_project_state()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        raw_files = state.get("files")
+        found: list[str] = []
+        if isinstance(raw_files, list):
+            for fid in raw_files:
+                if isinstance(fid, str) and fid in paths:
+                    found.append(paths[fid])
+                else:
+                    notes.append(f"CV 分段：找不到输入文件（{fid}），已跳过")
+        if found:
+            self.set_input_files(found)
+
+        out_dir = state.get("out_dir")
+        if isinstance(out_dir, str):
+            self.ed_out.setText(out_dir)
+        elif out_dir is not None:
+            notes.append("CV 分段：输出目录无效，已用默认")
+        out_auto = state.get("out_auto")
+        if isinstance(out_auto, bool):
+            self._out_auto = out_auto
+        else:
+            self._out_auto = not self.ed_out.text()
+
+        figs = state.get("figs", True)
+        if isinstance(figs, bool):
+            self.sw_figs.setChecked(figs)
+        else:
+            notes.append("CV 分段：是否出图设置无效，已用默认")
+
+        notes.extend(self.loop_card.load_project_state(state.get("loop"), found))
+        notes.extend(self.kin_card.load_project_state(state.get("kinetics")))
+        return notes

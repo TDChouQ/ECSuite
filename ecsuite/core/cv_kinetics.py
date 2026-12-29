@@ -355,6 +355,8 @@ def export_kinetics(loops, out_dir, name, ranges=None, log=print) -> dict:
     """导出 out_dir/<name>_CV动力学.zip。返回 dict(zip_path, result, notes)。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
+    from . import describe
+    from .figio import savefig
     from .origin_export import write_origin_package
 
     r = analyze(loops, ranges)
@@ -398,7 +400,8 @@ def export_kinetics(loops, out_dir, name, ranges=None, log=print) -> dict:
         fig = Figure(figsize=(10, 7.4), layout="constrained")
         FigureCanvasAgg(fig)
         draw(fig, r)
-        fig.savefig(tmp / "CV_kinetics.png", dpi=200)
+        savefig(fig, tmp / "CV_kinetics.png", dpi=200)
+        describe.attach(tmp, log, describe.cv_kinetics, r)
         write_origin_package(str(tmp), pack_origin(r), template="cv_kinetics_origin_script.py",
                              script_name=SCRIPT_NAME, readme_text=README_TEXT)
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:

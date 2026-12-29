@@ -39,6 +39,8 @@ import pandas as pd
 # 这样在后台线程里画图是安全的。
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from . import describe
+from .figio import savefig
 
 import pyDRTtools
 from pyDRTtools import EIS_object, RidgeOptions, run_simple
@@ -199,7 +201,7 @@ def save_figs(figdir, base, entry):
         pass
     ax.set_xlim([float(np.min(entry.out_tau_vec)), float(np.max(entry.out_tau_vec))])
     fig.tight_layout()
-    fig.savefig(os.path.join(figdir, f"{base}_DRT.png"), dpi=200)
+    savefig(fig, os.path.join(figdir, f"{base}_DRT.png"), dpi=200)
 
     # Nyquist（拟合 + 实验）
     fig = Figure(figsize=(7.5, 6.5), dpi=100)
@@ -215,7 +217,7 @@ def save_figs(figdir, base, entry):
     ax.set_ylabel(r"$-Z^{\prime\prime}/\Omega$")
     ax.axis("equal")
     fig.tight_layout()
-    fig.savefig(os.path.join(figdir, f"{base}_Nyquist.png"), dpi=200)
+    savefig(fig, os.path.join(figdir, f"{base}_Nyquist.png"), dpi=200)
 
 
 
@@ -258,7 +260,7 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
     os.makedirs(outdir); os.makedirs(figdir)
     keep = insitu_summary or origin
     meta = _load_meta(input_dir, files)
-    peak_items = []
+    peak_items, f_seen = [], []
 
     ok, failed, lambdas, hints, used_bases, records = [], [], {}, {}, set(), []
     stopped = False
@@ -289,6 +291,7 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
             if entry.warnings:
                 hints[f] = entry.warnings
             ok.append(f)
+            f_seen += [float(entry.freq.min()), float(entry.freq.max())]
             peak_items.append(dict(name=base, **meta[f], peaks=drt_peaks.find_drt_peaks(
                 entry.out_tau_vec, entry.gamma, entry.freq.min(), entry.freq.max())))
             if keep:
@@ -347,6 +350,8 @@ def run_batch(input_dir, work, params: DRTParams, exts=(".txt", ".csv"), include
     seconds = time.time() - t0
     _write_param_record(os.path.join(work, "parameters.txt"), input_dir, params,
                         ok, failed, lambdas, stopped, seconds, summary_note, hints)
+    if ok:
+        describe.attach(work, log, describe.drt, params, pyDRTtools.__version__, len(ok), (min(f_seen), max(f_seen)), bool(peak_items))
     if not ok:
         raise RuntimeError("所有文件都处理失败，没有生成压缩包。请查看日志里的错误信息。")
     return dict(ok=ok, failed=failed, stopped=stopped, seconds=seconds, files=files)
@@ -474,7 +479,7 @@ def _overlay(path, tau, G, values, cbar_label, title):
     ax.set_title(title)
     fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, label=cbar_label)
     fig.tight_layout()
-    fig.savefig(path, dpi=200)
+    savefig(fig, path, dpi=200)
 
 
 def write_insitu_summary(sumdir, records):
@@ -546,7 +551,7 @@ def write_insitu_summary(sumdir, records):
                 prev = r["group"]
         fig.colorbar(mesh, ax=ax, label=r"$\gamma(\tau)/\Omega$" + (" (log scale)" if norm is not None else ""))
         fig.tight_layout()
-        fig.savefig(os.path.join(sumdir, fname), dpi=200)
+        savefig(fig, os.path.join(sumdir, fname), dpi=200)
 
     # Nyquist 叠加
     fig, ax = _new_fig()
@@ -558,7 +563,7 @@ def write_insitu_summary(sumdir, records):
     ax.axis("equal")
     fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, label="Sequence #")
     fig.tight_layout()
-    fig.savefig(os.path.join(sumdir, "Nyquist_overlay_all.png"), dpi=200)
+    savefig(fig, os.path.join(sumdir, "Nyquist_overlay_all.png"), dpi=200)
 
     return (f"summary/ 共 {n} 条谱。" +
             ("各文件的 tau 网格不同，汇总表和汇总图已插值到统一的对数 tau 网格。" if interpolated

@@ -197,6 +197,7 @@ def frames(items):
 def save_trend(path, items):
     """峰面积和峰位随序号变化的图；只画可靠、且至少在两条谱里出现的峰。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .figio import savefig
     from matplotlib.figure import Figure
     from .eisfit.export import apply_cjk_font
     series = {}
@@ -229,5 +230,5 @@ def save_trend(path, items):
     a1.legend(frameon=False, ncol=4, fontsize=8)
     apply_cjk_font(fig)
     fig.tight_layout()
-    fig.savefig(path)
+    savefig(fig, path)
     return True

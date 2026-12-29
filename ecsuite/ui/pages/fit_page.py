@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -103,6 +104,18 @@ def _fmt_val(v: float) -> str:
     return f"{v:.4g}"
 
 
+def _compute_spec_keys(spectra: Sequence[Spectrum], start_counts: Optional[dict[tuple[str, str], int]] = None) -> list[tuple[str, str, int]]:
+    """为每条谱生成稳定的 (group, name, 出现次序) 标识，用于删谱和重开工程时精确对应。"""
+    counts: dict[tuple[str, str], int] = dict(start_counts or {})
+    keys: list[tuple[str, str, int]] = []
+    for sp in spectra:
+        pair = (sp.group or "", sp.name or "")
+        occ = counts.get(pair, 0)
+        counts[pair] = occ + 1
+        keys.append((pair[0], pair[1], occ))
+    return keys
+
+
 class FitPage(Page):
     """等效电路拟合页面。"""
 
@@ -125,9 +138,13 @@ class FitPage(Page):
         self.drt_cmp: Optional[Any] = None      # 和 DRT 对照的结果（eis_crosscheck.DRTCompare）
         self.overrides: dict[int, dict[str, Any]] = {}
         self._auto_splits: dict[int, ArcSplit] = {}
+        self._spec_keys: list[tuple[str, str, int]] = []
         self._current_pos: int = -1
         self._source_name: str = "EIS"
         self._last_import_sources: list[str] = []
+        self._from_eis_link: bool = False
+        self._link_source: str = ""
+        self._pending_link_state: Optional[dict[str, Any]] = None
         self._recent_custom: list[str] = []
         self._syncing_ui: bool = False
         self._last_has_inductor: Optional[bool] = None
@@ -600,10 +617,14 @@ class FitPage(Page):
 
         if not append:
             self.spectra = loaded
+            self._spec_keys = _compute_spec_keys(loaded)
             self.results = [None] * len(loaded)
             self.overrides = {}
             self._auto_splits = {}
             self._last_import_sources = [str(p) for p in paths]
+            self._from_eis_link = False
+            self._link_source = ""
+            self._pending_link_state = None
             if source_label:
                 self._source_name = source_label
             elif len(paths) == 1:
@@ -621,8 +642,12 @@ class FitPage(Page):
             if max_idx > 0:
                 for i, sp in enumerate(loaded, start=1):
                     sp.index = max_idx + i
-            start_idx = len(self.spectra)
+            self._ensure_spec_keys()
+            counts: dict[tuple[str, str], int] = {}
+            for g, n, occ in self._spec_keys:
+                counts[(g, n)] = max(counts.get((g, n), 0), occ + 1)
             self.spectra.extend(loaded)
+            self._spec_keys.extend(_compute_spec_keys(loaded, counts))
             self.results.extend([None] * len(loaded))
             self._set_check(None, self.drt_cmp)
             self._last_import_sources.extend(str(p) for p in paths)
@@ -637,6 +662,7 @@ class FitPage(Page):
 
     def receive_link(self, info: dict) -> None:
         """接收来自“原位 EIS 分段”页送入的 DRT 输入文件夹（含 drt_manifest.json）。"""
+        pending = self._pending_link_state
         drt_dir = info["drt_dir"]
         self.settings.setValue("fit/last_dir", drt_dir)
         # 联动目录已由 export_for_drt 统一为物理符号，用当前 auto 自动识别为 keep
@@ -648,6 +674,8 @@ class FitPage(Page):
 
         src_base = info.get("name") or Path(str(info.get("source", "EIS"))).stem
         count = self.load_from_paths([drt_dir], append=False, source_label=src_base)
+        self._from_eis_link = True
+        self._link_source = str(info.get("source", ""))
         g = info.get("by_group", {})
         extra = f"；另有 {info['skipped']} 段缺少三列数据未送入" if info.get("skipped") else ""
         self.link_banner.show_message(
@@ -658,12 +686,16 @@ class FitPage(Page):
             [("← 返回 EIS 分段", self.back_to_eis.emit)],
         )
         self.banner.hide()
+        if isinstance(pending, dict):
+            self._apply_pending_link_state(pending)
 
     def remove_current_spectrum(self) -> None:
         pos = self._current_pos
         if not (0 <= pos < len(self.spectra)):
             return
+        self._ensure_spec_keys()
         self.spectra.pop(pos)
+        self._spec_keys.pop(pos)
         self.results.pop(pos)
         kk = None if self.kk is None else self.kk[:pos] + self.kk[pos + 1:]
         # 重映射 overrides 与 auto_splits 下标
@@ -685,13 +717,17 @@ class FitPage(Page):
         self._sync_action_buttons()
 
     def clear_spectra(self) -> None:
-        if not self.spectra:
+        if not self.spectra and self._pending_link_state is None:
             return
         self.spectra.clear()
+        self._spec_keys.clear()
         self.results.clear()
         self.overrides.clear()
         self._auto_splits.clear()
         self._last_import_sources.clear()
+        self._from_eis_link = False
+        self._link_source = ""
+        self._pending_link_state = None
         self.link_banner.hide()
         self.banner.hide()
         self._refresh_spectra_table()
@@ -785,6 +821,9 @@ class FitPage(Page):
             except CDCParseError:
                 return None
         if key == "auto":
+            forced = self.overrides.get(pos, {}).get("circuit")
+            if forced:
+                return parse_cdc(TEMPLATES[forced].cdc)
             if 0 <= pos < len(self.results) and self.results[pos] is not None:
                 res = self.results[pos]
                 if res.template_key in ("single_wo", "double_wo", "randles_w", "double_w"):
@@ -818,9 +857,12 @@ class FitPage(Page):
         has_l = circ.has_inductor
         if self._last_has_inductor is None or has_l != self._last_has_inductor:
             self._last_has_inductor = has_l
+            was = self._syncing_ui
             self._syncing_ui = True
-            self.sw_excl_ind.setChecked(not has_l)
-            self._syncing_ui = False
+            try:
+                self.sw_excl_ind.setChecked(not has_l)
+            finally:
+                self._syncing_ui = was
 
     def _on_template_changed(self, *_) -> None:
         key = self._current_template_key()
@@ -1131,6 +1173,7 @@ class FitPage(Page):
         fixed_map: dict[str, float],
         res: Optional[FitResult],
     ) -> None:
+        was = self._syncing_ui
         self._syncing_ui = True
         self.tbl_params.blockSignals(True)
         try:
@@ -1184,7 +1227,35 @@ class FitPage(Page):
                 self.tbl_params.setItem(row_i, 5, it_unit)
         finally:
             self.tbl_params.blockSignals(False)
-            self._syncing_ui = False
+            self._syncing_ui = was
+
+    def _bind_circuit(self, pos: int, pname: str = "") -> None:
+        """
+        自动选电路时，手动改的参数按表里显示的那个电路理解。R2 在单弧里是 Rct，在双弧里是 Rsei：
+        表里显示的不是单弧时，这条谱以后就固定用显示的电路，免得改的是 Rsei、拟合时却当成 Rct。
+        （显示单弧时不用固定，fit_spectrum 会把单弧的名字换成双弧里同一含义的参数；R1 在哪个电路里都是 Rs。）
+        """
+        if self._current_template_key() != "auto" or pname == "R1" or self.overrides.get(pos, {}).get("circuit"):
+            return
+        circ = self._resolve_preview_circuit(pos)
+        key = next((k for k in _AUTO_RESULT_KEYS if circ is not None and TEMPLATES[k].cdc == circ.normalized_cdc), "")
+        if key and key != "single_wo":
+            self.overrides.setdefault(pos, {})["circuit"] = key
+            self.log.append(f"{self.spectra[pos].name}：手动改了参数，这条谱固定用 {TEMPLATES[key].cdc} 拟合，不再自动选电路。")
+
+    def _trim_override(self, pos: int) -> None:
+        ov = self.overrides.get(pos)
+        if ov is not None and not ov.get("init") and not ov.get("fixed"):
+            ov.pop("circuit", None)
+        if not ov:
+            self.overrides.pop(pos, None)
+
+    def _overrides_for_fit(self) -> dict[int, dict[str, Any]]:
+        """送去拟合的手动设置（副本）；选了具体电路时，自动模式下记的电路不用。"""
+        auto = self._current_template_key() == "auto"
+        return {pos: {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, (list, tuple)) else v)
+                      for k, v in ov.items() if auto or k != "circuit"}
+                for pos, ov in self.overrides.items()}
 
     def _on_param_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
         if self._syncing_ui:
@@ -1209,6 +1280,7 @@ class FitPage(Page):
                     raise ValueError
             except ValueError:
                 return
+            self._bind_circuit(pos, pname)
             ov = self.overrides.setdefault(pos, {})
             ov.setdefault("init", {})[pname] = val
             fix_item = self.tbl_params.item(row, 2)
@@ -1218,6 +1290,8 @@ class FitPage(Page):
 
         elif col == 2:
             checked = item.checkState() == Qt.Checked
+            if checked:
+                self._bind_circuit(pos, pname)
             ov = self.overrides.setdefault(pos, {})
             if checked:
                 init_item = self.tbl_params.item(row, 1)
@@ -1231,8 +1305,7 @@ class FitPage(Page):
                     ov["fixed"].pop(pname, None)
                     if not ov["fixed"]:
                         ov.pop("fixed", None)
-                if not ov:
-                    self.overrides.pop(pos, None)
+                self._trim_override(pos)
             self._refresh_spectra_table()
 
     def reguess_current(self, *, keep_fixed: bool = True, refresh_all: bool = True) -> None:
@@ -1259,8 +1332,7 @@ class FitPage(Page):
                 ov["init"] = {k: v for k, v in fixed.items()}
             else:
                 ov.pop("init", None)
-        if pos in self.overrides and not self.overrides[pos]:
-            self.overrides.pop(pos, None)
+        self._trim_override(pos)
 
         if refresh_all:
             self._refresh_spectra_table()
@@ -1278,6 +1350,7 @@ class FitPage(Page):
         res = self.results[pos]
         if res is None or res.status == "失败":
             return Msg.warn(self, "当前谱尚未拟合成功，无法将拟合值设为初值。")
+        self._bind_circuit(pos)
         ov = self.overrides.setdefault(pos, {})
         ov["init"] = {k: float(v) for k, v in res.params.items() if math.isfinite(v)}
         for k in list(ov.get("fixed", {}).keys()):
@@ -1350,6 +1423,7 @@ class FitPage(Page):
 
         # 收集可用参数（优先主要电阻别名，再附加其余常见参数）
         aliases: list[str] = []
+        named: list[str] = []
         raws: list[str] = []
         for r in self.results:
             if r is None or r.status == "失败":
@@ -1358,14 +1432,21 @@ class FitPage(Page):
             for a in _ALIAS_ORDER:
                 if a in amap.values() and a not in aliases:
                     aliases.append(a)
-            for pname in r.circuit.param_names:
-                if pname not in raws:
+            for dname in r.derived:                      # C_eff_ct、f_c_sei 这类按含义命名的，单弧双弧混着也能比
+                if re.fullmatch(r"(C_eff|f_c)_\w+", dname) and dname not in named:
+                    named.append(dname)
+            for pname in [*r.circuit.param_names, *r.derived]:
+                if pname not in raws and pname not in amap:          # 有别名的电阻上面已经列了
                     raws.append(pname)
-            for dname in r.derived:
-                if dname not in raws:
-                    raws.append(dname)
+        circuits = {r.circuit.normalized_cdc for r in self.results if r is not None and r.status != "失败"}
+        if len(circuits) > 1:
+            # 有的谱用单弧、有的用双弧：带编号的参数在两种电路里含义不同，连成一条线没有意义
+            raws = [p for p in raws if not re.match(r"(R|CPE|C_eff|f_c)\d", p)]
+        elif named:
+            raws = [p for p in raws if not re.fullmatch(r"(C_eff|f_c)\d+", p)]
+        named.sort(key=lambda n: (not n.startswith("C_eff"), n))
 
-        choices = aliases + [p for p in raws if p not in aliases][:8]
+        choices = aliases + named + [p for p in raws if p not in aliases and p not in named][:8]
         default_on = set(aliases) if aliases else set(choices[:3])
 
         for name in choices:
@@ -1451,7 +1532,8 @@ class FitPage(Page):
         self.pbar.setRange(0, max(total, 1))
         self.pbar.setValue(done)
         self.lb_prog.setText(f"{done} / {total}")
-        self.status.emit(f"EIS 拟合：{'核对' if self._worker_mode == 'check' else '批量拟合'} {done} / {total}")
+        label = {"check": "核对", "load": "读取数据"}.get(self._worker_mode, "批量拟合")
+        self.status.emit(f"EIS 拟合：{label} {done} / {total}")
 
     def _on_worker_error(self, msg: str) -> None:
         self.pbar.setRange(0, 1)
@@ -1484,7 +1566,8 @@ class FitPage(Page):
         spec = self.spectra[pos]
         weighting = str(self.cb_weight.currentData() or "modulus")
         excl = self.sw_excl_ind.isChecked()
-        ov = self.overrides.get(pos, {})
+        ov = self._overrides_for_fit().get(pos, {})
+        circ_arg = ov.get("circuit", circ_arg)
         init_ov = dict(ov["init"]) if "init" in ov else None
         fixed_ov = dict(ov["fixed"]) if "fixed" in ov else None
         splits_ov = list(ov["splits"]) if "splits" in ov else None
@@ -1549,8 +1632,7 @@ class FitPage(Page):
         self._rebuild_trend_controls()
 
         spectra_snap = list(self.spectra)
-        ov_snap = {k: {ok: (dict(ov) if isinstance(ov, dict) else list(ov)) for ok, ov in v.items()}
-                   for k, v in self.overrides.items()}
+        ov_snap = self._overrides_for_fit()
         fr_arg = None if (f_range[0] is None and f_range[1] is None) else f_range
         settings_obj = FitSettings(
             weighting=str(self.cb_weight.currentData() or "modulus"),
@@ -1801,3 +1883,382 @@ class FitPage(Page):
             self._update_diagnostics(self.results[self._current_pos])
         if self._current_template_key() == "custom":
             self._on_custom_cdc_changed(self.cb_custom_cdc.currentText())
+
+    # ================================================================== 工程保存 / 恢复
+    def _ensure_spec_keys(self) -> None:
+        if len(self._spec_keys) != len(self.spectra):
+            self._spec_keys = _compute_spec_keys(self.spectra)
+
+    @staticmethod
+    def _parse_spec_key(raw) -> Optional[tuple[str, str, int]]:
+        if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+            return None
+        g, n, occ = raw
+        if not isinstance(g, str) or not isinstance(n, str) or isinstance(occ, bool) or not isinstance(occ, int) or occ < 0:
+            return None
+        return (g, n, occ)
+
+    @staticmethod
+    def _sanitize_override_for_spec(ov_raw: dict, n_points: int) -> tuple[dict[str, Any], list[str]]:
+        out: dict[str, Any] = {}
+        warns: list[str] = []
+        if "splits" in ov_raw and ov_raw["splits"] is not None:
+            raw_sp = ov_raw["splits"]
+            if isinstance(raw_sp, list) and all(isinstance(x, int) and not isinstance(x, bool) for x in raw_sp):
+                valid_sp = [x for x in raw_sp if 1 <= x <= max(1, n_points - 2)]
+                if len(valid_sp) == len(raw_sp) and valid_sp == sorted(set(valid_sp)):
+                    out["splits"] = valid_sp
+                else:
+                    warns.append("分界点超出范围，已忽略")
+            else:
+                warns.append("分界点格式无效，已忽略")
+        for field_name, label in (("init", "手动初值"), ("fixed", "固定参数")):
+            if field_name in ov_raw and ov_raw[field_name] is not None:
+                d_raw = ov_raw[field_name]
+                if isinstance(d_raw, dict):
+                    cleaned = {}
+                    for k, v in d_raw.items():
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                            cleaned[str(k)] = float(v)
+                        else:
+                            warns.append(f"{label} {k} 无效，已忽略")
+                    if cleaned:
+                        out[field_name] = cleaned
+                else:
+                    warns.append(f"{label}格式无效，已忽略")
+        if ov_raw.get("circuit") in _AUTO_RESULT_KEYS and ("init" in out or "fixed" in out):
+            out["circuit"] = ov_raw["circuit"]
+        return out, warns
+
+    def _apply_pending_link_state(self, pending: dict) -> None:
+        """重新从原位 EIS 分段页送入后，按谱的 (分组, 名称) 恢复之前留住的手动设置。"""
+        self._ensure_spec_keys()
+        exact_map = {k: i for i, k in enumerate(self._spec_keys)}
+        pair_map: dict[tuple[str, str], list[int]] = {}
+        for i, (g, n, _) in enumerate(self._spec_keys):
+            pair_map.setdefault((g, n), []).append(i)
+
+        matched = 0
+        unmatched: list[str] = []
+        for rec in pending.get("overrides") or []:
+            if not isinstance(rec, dict):
+                continue
+            key = self._parse_spec_key(rec.get("key"))
+            if key is None:
+                continue
+            pos = exact_map.get(key)
+            if pos is None:
+                cands = pair_map.get((key[0], key[1]), [])
+                if len(cands) == 1:
+                    pos = cands[0]
+            if pos is None:
+                label = f"{key[0]}/{key[1]}" if key[0] else key[1]
+                unmatched.append(label)
+                continue
+            ov, _ = self._sanitize_override_for_spec(rec, self.spectra[pos].freq.size)
+            if ov:
+                self.overrides[pos] = ov
+                matched += 1
+
+        cur_key = self._parse_spec_key(pending.get("current"))
+        if cur_key is not None and cur_key in exact_map:
+            self._current_pos = exact_map[cur_key]
+
+        self._refresh_spectra_table()
+        self._select_spectrum(self._current_pos if 0 <= self._current_pos < len(self.spectra) else (0 if self.spectra else -1))
+        if matched or unmatched:
+            parts = []
+            if matched:
+                parts.append(f"已按谱名和分组恢复 {matched} 条谱的手动设置")
+            if unmatched:
+                parts.append(f"以下谱未能对上：{'、'.join(unmatched)}")
+            msg = "；".join(parts) + "。"
+            self.log.append(f"[工程] {msg}")
+            self.banner.show_message(msg, "warn" if unmatched else "info")
+
+    def project_state(self, ref) -> Optional[dict[str, Any]]:
+        if not self.spectra and self._pending_link_state is None:
+            return None
+        sources = [ref(p) for p in self._last_import_sources if p]
+        if self.spectra:
+            self._ensure_spec_keys()
+            kept = [list(k) for k in self._spec_keys]
+            ov_list = []
+            for pos in sorted(self.overrides):
+                ov = self.overrides[pos]
+                if not ov or not (0 <= pos < len(self._spec_keys)):
+                    continue
+                rec: dict[str, Any] = {"key": list(self._spec_keys[pos])}
+                if "splits" in ov:
+                    rec["splits"] = [int(x) for x in ov["splits"]]
+                if "init" in ov:
+                    rec["init"] = {str(k): float(v) for k, v in ov["init"].items()}
+                if "fixed" in ov:
+                    rec["fixed"] = {str(k): float(v) for k, v in ov["fixed"].items()}
+                if "circuit" in ov:
+                    rec["circuit"] = str(ov["circuit"])
+                if len(rec) > 1:
+                    ov_list.append(rec)
+            current = list(self._spec_keys[self._current_pos]) if 0 <= self._current_pos < len(self._spec_keys) else None
+        else:
+            p = self._pending_link_state or {}
+            kept = p.get("kept") or []
+            ov_list = p.get("overrides") or []
+            current = p.get("current")
+
+        return {
+            "sources": sources,
+            "source_name": self._source_name,
+            "from_eis_link": bool(self._from_eis_link),
+            "link_source": self._link_source,
+            "zim_sign": str(self.cb_sign.currentData() or "auto"),
+            "template": self._current_template_key(),
+            "custom_cdc": self.cb_custom_cdc.currentText().strip(),
+            "weighting": str(self.cb_weight.currentData() or "modulus"),
+            "f_min": self.ed_fmin.text().strip(),
+            "f_max": self.ed_fmax.text().strip(),
+            "exclude_inductive": bool(self.sw_excl_ind.isChecked()),
+            "origin": bool(self.sw_origin.isChecked()),
+            "kept": kept,
+            "overrides": ov_list,
+            "current": current,
+        }
+
+    def reset_project_state(self) -> None:
+        self.spectra.clear()
+        self._spec_keys.clear()
+        self.results.clear()
+        self.overrides.clear()
+        self._auto_splits.clear()
+        self._last_import_sources.clear()
+        self._source_name = "EIS"
+        self._from_eis_link = False
+        self._link_source = ""
+        self._pending_link_state = None
+        self._current_pos = -1
+        self.last_zip = None
+        self._last_has_inductor = None
+        self.link_banner.hide()
+        self.banner.hide()
+        self.pbar.setRange(0, 1)
+        self.pbar.setValue(0)
+        self.lb_prog.setText("")
+        self._set_check(None, None)
+        self._load_settings()
+        self._syncing_ui = True
+        try:
+            self._on_template_changed()
+            # 恢复用户 QSettings 里的排除感抗点设置（不被模板默认盖掉）
+            self.sw_excl_ind.setChecked(self.settings.value("fit/exclude_inductive", True, type=bool))
+        finally:
+            self._syncing_ui = False
+        self._refresh_spectra_table()
+        self._select_spectrum(-1)
+        self._rebuild_trend_controls()
+        self._sync_action_buttons()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        self._syncing_ui = True
+        try:
+            sign = state.get("zim_sign", "auto")
+            s_idx = self.cb_sign.findData(sign)
+            if s_idx >= 0:
+                self.cb_sign.setCurrentIndex(s_idx)
+            else:
+                self.cb_sign.setCurrentIndex(0)
+                notes.append("EIS 拟合：虚部符号无效，已用默认")
+
+            tmpl = state.get("template", "auto")
+            t_idx = self.cb_template.findData(tmpl)
+            if t_idx >= 0:
+                self.cb_template.setCurrentIndex(t_idx)
+            else:
+                self.cb_template.setCurrentIndex(0)
+                notes.append("EIS 拟合：电路模板无效，已用默认")
+
+            custom_cdc = state.get("custom_cdc", "")
+            if isinstance(custom_cdc, str):
+                self.cb_custom_cdc.blockSignals(True)
+                self.cb_custom_cdc.setEditText(custom_cdc)
+                self.cb_custom_cdc.blockSignals(False)
+            elif custom_cdc is not None:
+                notes.append("EIS 拟合：自定义电路无效，已清空")
+
+            self._on_template_changed()
+
+            weight = state.get("weighting", "modulus")
+            w_idx = self.cb_weight.findData(weight)
+            if w_idx >= 0:
+                self.cb_weight.setCurrentIndex(w_idx)
+            else:
+                self.cb_weight.setCurrentIndex(0)
+                notes.append("EIS 拟合：权重设置无效，已用默认")
+
+            for key, label, ed in (("f_min", "频率下限", self.ed_fmin), ("f_max", "频率上限", self.ed_fmax)):
+                val = state.get(key, "")
+                if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+                    ed.setText(str(val))
+                elif val is not None:
+                    notes.append(f"EIS 拟合：{label}无效，已清空")
+
+            excl = state.get("exclude_inductive")
+            if isinstance(excl, bool):
+                self.sw_excl_ind.setChecked(excl)
+            elif excl is not None:
+                notes.append("EIS 拟合：排除高频感抗点设置无效，已用默认")
+
+            origin = state.get("origin")
+            if isinstance(origin, bool):
+                self.sw_origin.setChecked(origin)
+            elif origin is not None:
+                notes.append("EIS 拟合：导出 Origin 脚本设置无效，已用默认")
+        finally:
+            self._syncing_ui = False
+
+        source_name = state.get("source_name") if isinstance(state.get("source_name"), str) and state.get("source_name") else "EIS"
+        from_link = bool(state.get("from_eis_link", False))
+        link_source = state.get("link_source") if isinstance(state.get("link_source"), str) else ""
+        kept_raw = state.get("kept") if isinstance(state.get("kept"), list) else []
+        ov_raw = state.get("overrides") if isinstance(state.get("overrides"), list) else []
+        cur_raw = state.get("current")
+
+        raw_sources = state.get("sources") if isinstance(state.get("sources"), list) else []
+        found_paths: list[str] = []
+        missing_ids: list[str] = []
+        for fid in raw_sources:
+            if isinstance(fid, str) and fid in paths:
+                found_paths.append(paths[fid])
+            elif fid is not None:
+                missing_ids.append(str(fid))
+
+        if from_link and not found_paths:
+            self._source_name = source_name
+            self._from_eis_link = True
+            self._link_source = link_source
+            self._pending_link_state = {
+                "kept": kept_raw,
+                "overrides": ov_raw,
+                "current": cur_raw,
+            }
+            notes.append("EIS 拟合：这些谱来自原位 EIS 分段的临时文件，请在分段页重新送入")
+            return notes
+
+        for fid in missing_ids:
+            notes.append(f"EIS 拟合：找不到数据文件（{fid}），已跳过")
+
+        if not found_paths:
+            return notes
+
+        sign_val = str(self.cb_sign.currentData() or "auto")
+        plan = {
+            "found_paths": found_paths,
+            "source_name": source_name,
+            "from_eis_link": from_link,
+            "link_source": link_source,
+            "kept": kept_raw,
+            "overrides": ov_raw,
+            "current": cur_raw,
+        }
+
+        def job(log, progress, should_stop):
+            loaded: list[Spectrum] = []
+            errs: list[str] = []
+            for idx_p, p in enumerate(found_paths):
+                if should_stop():
+                    break
+                try:
+                    loaded.extend(load_spectra(p, log=log, zim_sign=sign_val))
+                except Exception as exc:
+                    errs.append(f"{os.path.basename(p)}：{exc}")
+                    log(f"[读取失败] {p}：{exc}")
+                progress(idx_p + 1, len(found_paths))
+            if len(found_paths) > 1:
+                for i, sp in enumerate(loaded, start=1):
+                    sp.index = i
+            return loaded, errs, plan
+
+        self._start_worker(job, self._on_project_loaded, "load", "EIS 拟合：正在读取工程数据…")
+        return notes
+
+    def _on_project_loaded(self, payload) -> None:
+        loaded, errs, plan = payload
+        loaded_keys = _compute_spec_keys(loaded)
+
+        kept_keys = [k for k in (self._parse_spec_key(x) for x in plan.get("kept") or []) if k is not None]
+        if kept_keys:
+            by_key = {k: i for i, k in enumerate(loaded_keys)}
+            final_specs: list[Spectrum] = []
+            final_keys: list[tuple[str, str, int]] = []
+            miss_kept = []
+            for k in kept_keys:
+                if k in by_key:
+                    idx = by_key[k]
+                    final_specs.append(loaded[idx])
+                    final_keys.append(k)
+                else:
+                    miss_kept.append(f"{k[0]}/{k[1]}" if k[0] else k[1])
+            if final_specs:
+                self.spectra = final_specs
+                self._spec_keys = final_keys
+                if miss_kept:
+                    self.log.append(f"[工程] 有 {len(miss_kept)} 条之前保留的谱未能对上：{'、'.join(miss_kept)}")
+            else:
+                self.spectra = loaded
+                self._spec_keys = loaded_keys
+                if loaded:
+                    self.log.append("[工程] 之前保留的谱名未能对上，已载入全部谱。")
+        else:
+            self.spectra = loaded
+            self._spec_keys = loaded_keys
+
+        self.results = [None] * len(self.spectra)
+        self.overrides = {}
+        self._auto_splits = {}
+        self._last_import_sources = list(plan["found_paths"])
+        self._source_name = plan["source_name"]
+        self._from_eis_link = bool(plan["from_eis_link"])
+        self._link_source = plan.get("link_source", "")
+        self._set_check(None, None)
+
+        key_to_pos = {k: i for i, k in enumerate(self._spec_keys)}
+        for rec in plan.get("overrides") or []:
+            if not isinstance(rec, dict):
+                continue
+            k = self._parse_spec_key(rec.get("key"))
+            if k is None or k not in key_to_pos:
+                continue
+            pos = key_to_pos[k]
+            ov, warns = self._sanitize_override_for_spec(rec, self.spectra[pos].freq.size)
+            if ov:
+                self.overrides[pos] = ov
+            for w in warns:
+                self.log.append(f"[工程] {self.spectra[pos].name}：{w}")
+
+        cur_key = self._parse_spec_key(plan.get("current"))
+        if cur_key is not None and cur_key in key_to_pos:
+            sel = key_to_pos[cur_key]
+        else:
+            sel = 0 if self.spectra else -1
+
+        self.pbar.setRange(0, 1)
+        self.pbar.setValue(0)
+        self._refresh_spectra_table()
+        self._select_spectrum(sel)
+        self._rebuild_trend_controls()
+        self._sync_action_buttons()
+
+        if self._from_eis_link and self.spectra:
+            src_txt = self._link_source or self._source_name
+            self.link_banner.show_message(
+                f"<b>来自原位 EIS 分段</b>：{src_txt}，已从工程恢复 {len(self.spectra)} 条谱。",
+                "info",
+                [("← 返回 EIS 分段", self.back_to_eis.emit)],
+            )
+        if errs:
+            self.banner.show_message("<b>部分数据读取失败</b>：" + "<br>".join(errs), "error")
+        self.status.emit(f"EIS 拟合：已载入 {len(self.spectra)} 条谱")

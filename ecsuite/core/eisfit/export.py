@@ -28,10 +28,11 @@ import matplotlib
 import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from ..figio import AUX, savefig
 from matplotlib.figure import Figure
 
 from ... import __version__ as ECSUITE_VERSION
-from .. import origin_export
+from .. import describe, origin_export
 from .circuit import Spectrum, TEMPLATES
 from .fit import FitResult
 
@@ -192,6 +193,12 @@ def _build_param_table(
     ]
     for a in alias_cols:
         col_defs.append({"key": a, "lname": a, "units": "Ω", "kind": "num"})
+    # 按含义命名的派生量（C_eff_ct 等）跟在电阻别名后面；带编号的留在最后，只表示电路里的位置
+    named = [f"{q}_{a[1:].lstrip('_')}" for a in alias_cols for q in ("C_eff", "f_c")]
+    named = [n for n in named if n in derived_order]
+    derived_order = [d for d in derived_order if d not in named]
+    for dname in named:
+        col_defs.append({"key": dname, "lname": dname, "units": "F" if dname.startswith("C_eff") else "Hz", "kind": "num"})
     for pname in param_order:
         col_defs.append({"key": pname, "lname": pname, "units": param_units[pname], "kind": "num"})
         col_defs.append({"key": f"{pname}_误差%", "lname": f"{pname}_误差%", "units": "%", "kind": "num"})
@@ -227,7 +234,7 @@ def _build_param_table(
             err = res.stderr_pct.get(pname, np.nan)
             row[pname] = val if (val is not None and math.isfinite(val)) else np.nan
             row[f"{pname}_误差%"] = err if (err is not None and math.isfinite(err)) else np.nan
-        for dname in derived_order:
+        for dname in named + derived_order:
             dval = res.derived.get(dname, np.nan)
             row[dname] = dval if (dval is not None and math.isfinite(dval)) else np.nan
         row["警告"] = "；".join(res.warnings)
@@ -386,6 +393,9 @@ def _build_settings_sheet(
     ]
     if any(k.startswith("C_eff") for r in results for k in r.derived):
         rows.append(("有效电容公式", "Hsu–Mansfeld：C_eff = (T·R^(1−P))^(1/P)，R 为与 CPE 并联的电阻"))
+    if any(k.startswith("f_c") for r in results for k in r.derived):
+        rows.append(("列名说明", "Rsei、Rct、C_eff_sei、f_c_ct 等按含义命名，可以跨谱比较；"
+                              "R2、CPE1-T、C_eff1、f_c1 等按电路里的位置编号，电路不同时同一列含义不同"))
     rows.extend([
         ("程序版本", f"ECSuite {ECSUITE_VERSION}"),
         ("导出时间", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
@@ -449,10 +459,10 @@ def _plot_single_fit_png(path: Path, spec: Spectrum, res: FitResult) -> None:
                 ax_ny.scatter(
                     z_re[valid_sp], neg_im[valid_sp], s=55, marker="D",
                     color="#F39B7F", edgecolors="#B22222", linewidths=1.0,
-                    label="分界点", zorder=5,
+                    label="分界点", zorder=5, gid=AUX,
                 )
                 for idx in valid_sp:
-                    ax_ny.axvline(z_re[idx], color="#888888", linestyle="--", linewidth=0.9, alpha=0.75)
+                    ax_ny.axvline(z_re[idx], color="#888888", linestyle="--", linewidth=0.9, alpha=0.75, gid=AUX)
 
         ax_ny.set_xlabel("Z' / Ω")
         ax_ny.set_ylabel("-Z'' / Ω")
@@ -460,7 +470,7 @@ def _plot_single_fit_png(path: Path, spec: Spectrum, res: FitResult) -> None:
         ax_ny.grid(True, linestyle=":", alpha=0.4)
         ax_ny.legend(fontsize=8, loc="best", framealpha=0.85)
         title_v = f" ({spec.voltage:.4f} V)" if math.isfinite(spec.voltage) else ""
-        ax_ny.set_title(f"{spec.name}{title_v} — {res.status}", fontsize=10)
+        ax_ny.set_title(f"{spec.name}{title_v} — {res.status}", fontsize=10, gid=AUX)
 
         # Bode: |Z| + 相位
         freq = spec.freq
@@ -482,7 +492,7 @@ def _plot_single_fit_png(path: Path, spec: Spectrum, res: FitResult) -> None:
             ax_ph.semilogx(res.freq_smooth, -np.angle(res.z_smooth, deg=True), "--", lw=1.2, color="#006D5B")
         ax_ph.set_ylabel("-Phase / °", color="#00A087")
         ax_ph.tick_params(axis="y", labelcolor="#00A087", labelsize=8)
-        ax_bode.set_title("Bode 图", fontsize=9.5)
+        ax_bode.set_title("Bode 图", fontsize=9.5, gid=AUX)
 
         # 残差图
         ax_res.axhline(0.0, color="#444444", lw=0.8, ls="--")
@@ -503,7 +513,7 @@ def _plot_single_fit_png(path: Path, spec: Spectrum, res: FitResult) -> None:
 
         fig.subplots_adjust(left=0.08, right=0.92, top=0.91, bottom=0.11)
         apply_cjk_font(fig)
-        fig.savefig(path, dpi=150)
+        savefig(fig, path, dpi=150)
 
 
 def _extract_trend_data(
@@ -618,7 +628,7 @@ def _plot_trend_png(path: Path, trend: dict[str, Any]) -> None:
         ax.legend(fontsize=8.5, loc="best", ncol=2 if len(series) > 4 else 1, framealpha=0.88)
         apply_cjk_font(fig)          # 要在排版前指定字体，否则排版按默认字体测量中文会报缺字
         fig.tight_layout()
-        fig.savefig(path, dpi=150)
+        savefig(fig, path, dpi=150)
 
 
 def pack_origin_fit_data(
@@ -752,6 +762,9 @@ def export_results(
             from ..eis_crosscheck import write_check
             if write_check(work / "check", **check):
                 log("已输出核对结果：check/数据核对.xlsx")
+
+        describe.attach(work, log, describe.eis_fit, spectra_used, results_used,
+                        kk=(check or {}).get("kk"), drt_cmp=(check or {}).get("cmp"))
 
         # 7. 打包为 ZIP
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:

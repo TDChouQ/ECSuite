@@ -531,7 +531,7 @@ class TestParameterRecovery:
         assert res.z_smooth.size == 200
         assert res.z_fit.size == spec.freq.size
         assert res.mask.size == spec.freq.size
-        assert len(res.derived) == 2 * len(circ.arcs)
+        assert sum(k[-1].isdigit() for k in res.derived) == 2 * len(circ.arcs)      # 另有按含义命名的一份
 
     @pytest.mark.parametrize("key,freq,true_params,primary_keys,seed", TEMPLATE_CASES)
     def test_template_recovery_perturbed_3x_init(self, key, freq, true_params, primary_keys, seed):
@@ -749,9 +749,53 @@ def test_auto_picks_double_for_overlapping_arcs_and_notes_do_not_warn():
     # 低频没到阻塞区时 Wo 的 R–T 强相关只出现在提示里
     assert not any("Wo1-R–Wo1-T" in w for w in res.warnings)
 
-    # 给了一个手动分界时，自动识别直接按单弧拟合
+    # 手动分界点只影响初值：给一个分界点不会把双弧变成单弧
     res1 = fit_spectrum(spec, "auto", splits=[40])
-    assert res1.template_key == "single_wo"
+    assert res1.template_key == "double_wo"
+    assert abs(res1.params["R2"] - 6.0) / 6.0 < 0.1 and abs(res1.params["R3"] - 20.0) / 20.0 < 0.05
+
+
+def test_auto_fixed_param_keeps_its_meaning_in_double_circuit():
+    """单弧里的 R2 是 Rct；自动识别选了双弧时，固定的应是 Rct（R3），不是 Rsei（R2）。"""
+    truth = {"R1": 3.0, "CPE1-T": 1e-5, "CPE1-P": 0.9, "R2": 20.0,
+             "CPE2-T": 5e-4, "CPE2-P": 0.9, "R3": 60.0, "Wo1-R": 30.0, "Wo1-T": 5.0, "Wo1-P": 0.5}
+    spec, _ = make_noisy_spectrum("fix_auto", "R(QR)(Q(RWo))", truth, np.logspace(5, -2, 71),
+                                  noise_rel=0.003, seed=77)
+    res = fit_spectrum(spec, "auto", fixed={"R2": 60.0})
+    assert res.template_key == "double_wo" and res.aliases["R3"] == "Rct"
+    assert res.fixed == {"R3": 60.0} or set(res.fixed) == {"R3"}
+    assert res.params["R3"] == 60.0 and abs(res.params["R2"] - 20.0) / 20.0 < 0.05
+    assert any("对应到双弧" in n for n in res.notes)
+    # 用双弧才有的名字时按双弧理解
+    res3 = fit_spectrum(spec, "auto", fixed={"R2": 20.0, "R3": 60.0})
+    assert res3.template_key == "double_wo" and res3.params["R2"] == 20.0 and res3.params["R3"] == 60.0
+
+
+def test_derived_named_by_meaning_single_double_and_reversed():
+    """C_eff_ct、f_c_ct 在单弧、双弧、弧顺序相反时都指电荷转移那个弧。"""
+    freq = np.logspace(5, -2, 71)
+    s1, _ = make_noisy_spectrum("s", "R(Q(RWo))", {"R1": 3.0, "CPE1-T": 5e-4, "CPE1-P": 0.9, "R2": 60.0,
+                                "Wo1-R": 30.0, "Wo1-T": 5.0, "Wo1-P": 0.5}, freq, noise_rel=0.002, seed=1)
+    r1 = fit_spectrum(s1, "single_wo")
+    assert r1.derived["C_eff_ct"] == r1.derived["C_eff1"] and "C_eff_sei" not in r1.derived
+    truth = {"R1": 3.0, "CPE1-T": 1e-5, "CPE1-P": 0.9, "R2": 20.0,
+             "CPE2-T": 5e-4, "CPE2-P": 0.9, "R3": 60.0, "Wo1-R": 30.0, "Wo1-T": 5.0, "Wo1-P": 0.5}
+    s2, _ = make_noisy_spectrum("d", "R(QR)(Q(RWo))", truth, freq, noise_rel=0.002, seed=2)
+    r2 = fit_spectrum(s2, "double_wo")
+    k = {v: i for i, v in ((1, r2.aliases["R2"]), (2, r2.aliases["R3"]))}
+    for a, suf in (("Rsei", "sei"), ("Rct", "ct")):
+        assert r2.derived[f"C_eff_{suf}"] == r2.derived[f"C_eff{k[a]}"]
+        assert r2.derived[f"f_c_{suf}"] == r2.derived[f"f_c{k[a]}"]
+    assert r2.derived["f_c_sei"] > r2.derived["f_c_ct"]
+    assert abs(r1.derived["f_c_ct"] / r2.derived["f_c_ct"] - 1) < 0.1      # 同一个弧，单双弧里含义相同
+
+
+def test_wrong_imag_sign_is_named_in_failure_message():
+    spec, _ = make_noisy_spectrum("sign", "R(QR)", {"R1": 3.0, "CPE1-T": 5e-4, "CPE1-P": 0.9, "R2": 60.0},
+                                  np.logspace(5, -1, 61), noise_rel=0.0, seed=1)
+    spec.z = np.conj(spec.z)
+    res = fit_spectrum(spec, "auto")
+    assert res.status == "失败" and any("虚部符号" in w for w in res.warnings)
 
 
 def _arc_reorder_truth():

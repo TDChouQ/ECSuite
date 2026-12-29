@@ -23,6 +23,7 @@ import re
 import sys
 import traceback
 import typing
+from glob import escape as glob_escape
 from pathlib import Path
 from typing import Any, Optional
 
@@ -1071,6 +1072,13 @@ def _parse_pick(text: str):
     if text.isdigit() and int(text) >= 1:
         return int(text)
     raise argparse.ArgumentTypeError(f"应为 last、first 或正整数：{text!r}")
+
+
+def _parse_paper(text: str) -> tuple[str, ...]:
+    fmts = tuple(t.strip().lower() for t in text.split(",") if t.strip())
+    if not fmts or any(f not in ("pdf", "svg") for f in fmts):
+        raise argparse.ArgumentTypeError(f"应为 pdf、svg 或 pdf,svg：{text!r}")
+    return fmts
 
 
 def _picked_loops(args, inputs, log, need_rates=True):
@@ -2199,6 +2207,10 @@ def _build_parser() -> tuple[_JsonArgumentParser, dict[str, argparse.ArgumentPar
     p_method.add_argument("--dry-run", action="store_true", help="只校验与预览，不写文件")
     p_method.add_argument("--name", default=None, help="指定输出文件名")
 
+    for name in ("cv-map", "cv-kinetics", "eis-drt", "drt", "kk", "fit", "arrhenius", "cycler"):
+        sub_map[name].add_argument("--paper", type=_parse_paper, default=(), metavar="FMT",
+                                   help="每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”")
+
     return parser, sub_map
 
 
@@ -2299,6 +2311,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                     raw_inputs.append(Path(part[0]))
             _check_json_file_only(json_file, raw_inputs, overwrite=overwrite)
 
+        paper = getattr(args, "paper", ())
+        if paper:
+            from .core import figio
+
+            figio.set_paper_formats(paper)
         with contextlib.redirect_stdout(redirect_target):
             result, outputs, warnings = handler(
                 args,
@@ -2338,6 +2355,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             write_file=True,
         )
         return 1
+
+    if getattr(args, "paper", ()):                        # 直接写在文件夹里的图，论文图也列出来（ZIP 里的不用）
+        extra = [str(q) for o in outputs if str(o).lower().endswith(".png")
+                 for q in sorted(Path(o).parent.glob(f"{glob_escape(Path(o).stem)}_论文图*")) if str(q) not in outputs]
+        outputs = [*outputs, *extra]
 
     emit(
         {

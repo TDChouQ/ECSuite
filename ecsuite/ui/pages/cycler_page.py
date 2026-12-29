@@ -12,6 +12,7 @@ import copy
 import datetime as _dt
 import math
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -19,7 +20,7 @@ import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
 from ...core.cycler import SUPPORTED_EXTS, load_cell
@@ -105,7 +106,15 @@ class PlotCanvas(QtWidgets.QWidget):
         self.canvas.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         lay.addWidget(self.canvas, 1)
 
+        self._draw_fn = None
+
+    def redraw_figure(self):
+        """换主题后按同样内容重画（复制、保存论文图时用）。"""
+        if self._draw_fn is not None:
+            self.render(self._draw_fn)
+
     def render(self, draw_fn):
+        self._draw_fn = draw_fn
         c = theme.current()
         style = {"card": c["card"], "text": c["text"], "border": c["border"], "border_strong": c["border_strong"]}
         with matplotlib.rc_context({"axes.unicode_minus": False}):
@@ -135,6 +144,7 @@ class CyclerPage(Page):
         self._export_skipped: list = []            # 最近一次导出里勾选了但没有结果的文件名
         self._gen = 0
         self._syncing = False
+        self._pending_project_load: Optional[dict] = None
         self.last_zip: Optional[str] = None
         self.opts = AnalysisOptions()
         self.instrument = instrument
@@ -229,6 +239,8 @@ class CyclerPage(Page):
             hh.setSectionResizeMode(k, mode)
         self.tbl_files.currentCellChanged.connect(lambda r, *_: self._select(r))
         self.tbl_files.itemChanged.connect(self._on_file_item_changed)
+        self.tbl_files.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tbl_files.customContextMenuRequested.connect(self._show_color_menu)
         card.add(self.tbl_files)
         self.lb_info = muted("拖入或添加蓝电 .cex、新威 .ndax / .nda 文件。")
         self.lb_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -703,21 +715,39 @@ class CyclerPage(Page):
 
     def _on_loaded(self, payload):
         cells, errors = payload
+        pending = self._pending_project_load
+        self._pending_project_load = None
         first_new = len(self.entries)
         for key, c in cells:
             if key in {e["key"] for e in self.entries}:
                 continue
-            self.entries.append({"key": key, "cell": c, "settings": CellSettings.from_cell(c), "result": None,
-                                 "checked": True})
+            if pending is not None and key in pending["by_key"]:
+                checked, cs = pending["by_key"][key]
+                if not cs.name:
+                    cs.name = c.name
+                self.entries.append({"key": key, "cell": c, "settings": cs, "result": None, "checked": checked})
+            else:
+                self.entries.append({"key": key, "cell": c, "settings": CellSettings.from_cell(c), "result": None,
+                                     "checked": True})
         self._refresh_files()
-        if cells:
+        if pending is not None:
+            cur = pending.get("current", 0)
+            if not self.entries:
+                cur = -1
+            elif not (0 <= cur < len(self.entries)):
+                cur = 0
+            self._select(cur)
+            if cur >= 0:
+                self.tbl_files.selectRow(cur)
+        elif cells:
             self._select(first_new if self.current < 0 else self.current)
             self.tbl_files.selectRow(self.current)
         if errors:
             self.banner.show_message("<b>有文件没有读成</b>：" + "<br>".join(errors), "error")
-        elif cells:
+        elif cells and pending is None:
             self.banner.hide()
-        self._pending = "all"
+        if cells:
+            self._pending = "all"
 
     def remove_current(self):
         if not (0 <= self.current < len(self.entries)) or self.is_running():
@@ -737,7 +767,42 @@ class CyclerPage(Page):
         self._select(-1)
         self.redraw()
 
+    # ---------- 每个文件的颜色
+    def _show_color_menu(self, pt):
+        row = self.tbl_files.rowAt(pt.y())
+        if 0 <= row < len(self.entries):
+            self._color_menu(row).exec_(self.tbl_files.viewport().mapToGlobal(pt))
+
+    def _color_menu(self, row):
+        m = QtWidgets.QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        now = self.entries[row]["settings"].color.upper()
+        for c in plots.PALETTE:
+            pix = QtGui.QPixmap(16, 16); pix.fill(QtGui.QColor(c))
+            a = m.addAction(QtGui.QIcon(pix), plots.COLOR_NAMES[c] + ("（现在用的）" if c.upper() == now else ""))
+            a.triggered.connect(lambda _=False, col=c: self.set_file_color(row, col))
+        m.addSeparator()
+        m.addAction("其他颜色…").triggered.connect(lambda: self._pick_color(row))
+        return m
+
+    def _pick_color(self, row):
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.entries[row]["settings"].color), self, "选择颜色")
+        if c.isValid():
+            self.set_file_color(row, c.name().upper())
+
+    def set_file_color(self, row, color):
+        """换颜色只重画，不用重算。"""
+        e = self.entries[row]
+        e["settings"].color = color
+        if e["result"] is not None:
+            e["result"].settings.color = color
+        self._refresh_files()
+        self.redraw()
+
     def _refresh_files(self):
+        for e in self.entries:                       # 新加的文件在这里分到颜色，之后不再变
+            if not e["settings"].color:
+                e["settings"].color = plots.next_color([x["settings"].color for x in self.entries])
         self._syncing = True
         t = self.tbl_files
         t.setRowCount(len(self.entries))
@@ -748,10 +813,13 @@ class CyclerPage(Page):
             chk.setCheckState(Qt.Checked if e["checked"] else Qt.Unchecked)
             t.setItem(i, 0, chk)
             name = QtWidgets.QTableWidgetItem(s.name or c.name)
-            name.setToolTip(c.path)
+            pix = QtGui.QPixmap(12, 12); pix.fill(QtGui.QColor(s.color))
+            name.setIcon(QtGui.QIcon(pix))
+            tip = c.path + "\n色块是这个文件在各张图里的颜色，点右键可以换。"
             if c.warnings:
                 name.setForeground(QtCore.Qt.darkYellow)
-                name.setToolTip(c.path + "\n" + "\n".join(c.warnings))
+                tip += "\n" + "\n".join(c.warnings)
+            name.setToolTip(tip)
             t.setItem(i, 1, name)
             t.setItem(i, 2, QtWidgets.QTableWidgetItem(c.info.get("仪器", c.source)))
             t.setItem(i, 3, QtWidgets.QTableWidgetItem(_fmt(s.mass_g * 1000, 5) if s.mass_g else "—"))
@@ -910,6 +978,7 @@ class CyclerPage(Page):
         for i, cell, res in out:
             if i < len(self.entries) and self.entries[i]["cell"] is cell:
                 self.entries[i]["result"] = res
+                res.settings.color = self.entries[i]["settings"].color      # 计算期间可能换过颜色
                 for n in list(res.cycle_notes) + list(res.summary.attrs.get("notes", [])):
                     self.log.append(f"{res.name}：{n}")
                 it = self.tbl_files.item(i, 4)          # 手动指定库仑效率方向后圈数可能变
@@ -1253,3 +1322,398 @@ class CyclerPage(Page):
 
     def theme_changed(self):
         self.redraw()
+
+    # ================================================================ 工程保存 / 恢复
+    def project_state(self, ref):
+        if not self.entries:
+            return None
+        files_data = []
+        for e in self.entries:
+            c, s = e["cell"], e["settings"]
+            pw_data = None
+            if s.peak_windows is not None:
+                pw_data = [
+                    {
+                        "kind": w.kind,
+                        "lo": float(w.lo),
+                        "hi": float(w.hi),
+                        "ref_v": float(w.ref_v),
+                        "ref_h": float(w.ref_h),
+                        "min_h": float(getattr(w, "min_h", 0.0)),
+                    }
+                    for w in s.peak_windows
+                ]
+            files_data.append({
+                "file": ref(c.path, kind="file"),
+                "checked": bool(e["checked"]),
+                "settings": {
+                    "name": s.name,
+                    "mass_g": s.mass_g,
+                    "area_cm2": s.area_cm2,
+                    "ce_mode": s.ce_mode,
+                    "nominal_mAh_g": s.nominal_mAh_g,
+                    "retention_ref": int(s.retention_ref),
+                    "rate_label_map": dict(s.rate_label_map),
+                    "color": s.color,
+                    "peak_windows": pw_data,
+                },
+            })
+        o, g = self.opts, self.opts.gitt
+        return {
+            "files": files_data,
+            "current": int(self.current),
+            "options": {
+                "cycles_text": o.cycles_text,
+                "heat_cycles_text": o.heat_cycles_text,
+                "heat_clip": float(o.heat_clip),
+                "dqdv": {
+                    "dv_mV": float(o.dqdv.dv_mV),
+                    "smooth_window": int(o.dqdv.smooth_window),
+                    "smooth_order": int(o.dqdv.smooth_order),
+                    "negate_discharge": bool(o.dqdv.negate_discharge),
+                },
+                "peaks": {
+                    "ref_cycle": int(o.peaks.ref_cycle),
+                    "prominence": float(o.peaks.prominence),
+                    "min_sep_mV": float(o.peaks.min_sep_mV),
+                    "half_width_mV": float(o.peaks.half_width_mV),
+                    "min_rel_height": float(o.peaks.min_rel_height),
+                },
+                "gitt": {
+                    "max_pulse_h": float(g.max_pulse_h),
+                    "min_run": int(g.min_run),
+                    "dEt_method": g.dEt_method,
+                    "fit_lo": float(g.fit_lo),
+                    "fit_hi": float(g.fit_hi),
+                    "length_mode": g.length_mode,
+                    "density_g_cm3": g.density_g_cm3,
+                    "molar_mass_g_mol": g.molar_mass_g_mol,
+                    "molar_volume_cm3_mol": g.molar_volume_cm3_mol,
+                    "radius_um": g.radius_um,
+                    "length_cm": g.length_cm,
+                    "kinds": list(g.kinds),
+                    "cycles": list(g.cycles) if g.cycles is not None else None,
+                },
+            },
+            "view_ui": {
+                "show_discharge": bool(self.chk_dchg.isChecked()),
+                "show_charge": bool(self.chk_chg.isChecked()),
+                "show_ce": bool(self.chk_ce.isChecked()),
+                "overlay_curves": bool(self.chk_overlay_curves.isChecked()),
+                "overlay_dqdv": bool(self.chk_overlay_dqdv.isChecked()),
+                "vlim_lo": self.ed_vlo.text().strip(),
+                "vlim_hi": self.ed_vhi.text().strip(),
+                "peak_view": int(self.cb_peak_view.currentIndex()),
+                "gitt_x": str(self.cb_gx.currentData() or "voltage"),
+                "origin": bool(self.chk_origin.isChecked()),
+            },
+        }
+
+    def reset_project_state(self):
+        self._timer.stop()
+        self._pending = None
+        self._export_after = None
+        self._pending_project_load = None
+        self.entries.clear()
+        self.current = -1
+        self.last_zip = None
+        self.bt_open.setEnabled(False)
+        self.banner.hide()
+        self.opts = AnalysisOptions()
+        self._load_settings()
+        self._syncing = True
+        try:
+            self.chk_dchg.setChecked(True)
+            self.chk_chg.setChecked(True)
+            self.chk_ce.setChecked(True)
+            self.chk_overlay_curves.setChecked(False)
+            self.chk_overlay_dqdv.setChecked(False)
+            self.ed_vlo.clear()
+            self.ed_vhi.clear()
+            self.cb_peak_view.setCurrentIndex(0)
+            self.cb_gx.setCurrentIndex(0)
+        finally:
+            self._syncing = False
+        self._refresh_files()
+        self._select(-1)
+        self.redraw()
+
+    def load_project_state(self, state, paths) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+
+        def _fnum(val, default, label, lo=None, hi=None, allow_none=False):
+            if val is None:
+                if allow_none:
+                    return None
+                notes.append(f"充放电：{label}无效，已用默认")
+                return default
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                notes.append(f"充放电：{label}无效，已用默认")
+                return default
+            v = float(val)
+            if not math.isfinite(v) or (lo is not None and v < lo) or (hi is not None and v > hi):
+                notes.append(f"充放电：{label}无效，已用默认")
+                return default
+            return v
+
+        def _inum(val, default, label, lo=None, hi=None):
+            if isinstance(val, bool) or not isinstance(val, int):
+                notes.append(f"充放电：{label}无效，已用默认")
+                return default
+            if (lo is not None and val < lo) or (hi is not None and val > hi):
+                notes.append(f"充放电：{label}无效，已用默认")
+                return default
+            return val
+
+        def _bval(val, default, label):
+            if isinstance(val, bool):
+                return val
+            notes.append(f"充放电：{label}无效，已用默认")
+            return default
+
+        # 恢复 AnalysisOptions（不覆盖 QSettings，不经文本框截断精度）
+        d_opt = AnalysisOptions()
+        o = AnalysisOptions()
+        opt_raw = state.get("options") if isinstance(state.get("options"), dict) else {}
+        if "cycles_text" in opt_raw:
+            ct = opt_raw["cycles_text"]
+            if isinstance(ct, str):
+                o.cycles_text = ct
+            else:
+                notes.append("充放电：圈号无效，已用默认")
+        if "heat_cycles_text" in opt_raw:
+            ht = opt_raw["heat_cycles_text"]
+            if isinstance(ht, str):
+                o.heat_cycles_text = ht
+            else:
+                notes.append("充放电：热图圈号无效，已用默认")
+        if "heat_clip" in opt_raw:
+            o.heat_clip = _fnum(opt_raw["heat_clip"], d_opt.heat_clip, "热图色标裁剪", lo=0.0, hi=49.0)
+
+        dq_raw = opt_raw.get("dqdv") if isinstance(opt_raw.get("dqdv"), dict) else {}
+        if "dv_mV" in dq_raw:
+            o.dqdv.dv_mV = _fnum(dq_raw["dv_mV"], d_opt.dqdv.dv_mV, "dQ/dV 电压间隔", lo=0.1, hi=100.0)
+        if "smooth_window" in dq_raw:
+            sw = _inum(dq_raw["smooth_window"], d_opt.dqdv.smooth_window, "dQ/dV 平滑窗口", lo=1, hi=101)
+            o.dqdv.smooth_window = sw if sw % 2 == 1 else sw + 1
+        if "smooth_order" in dq_raw:
+            o.dqdv.smooth_order = _inum(dq_raw["smooth_order"], d_opt.dqdv.smooth_order, "dQ/dV 平滑阶数", lo=1, hi=5)
+        if "negate_discharge" in dq_raw:
+            o.dqdv.negate_discharge = _bval(dq_raw["negate_discharge"], d_opt.dqdv.negate_discharge, "放电取负")
+
+        pk_raw = opt_raw.get("peaks") if isinstance(opt_raw.get("peaks"), dict) else {}
+        if "ref_cycle" in pk_raw:
+            o.peaks.ref_cycle = _inum(pk_raw["ref_cycle"], d_opt.peaks.ref_cycle, "找峰参考圈", lo=1)
+        if "prominence" in pk_raw:
+            o.peaks.prominence = _fnum(pk_raw["prominence"], d_opt.peaks.prominence, "峰显著度", lo=0.0, hi=1.0)
+        if "min_sep_mV" in pk_raw:
+            o.peaks.min_sep_mV = _fnum(pk_raw["min_sep_mV"], d_opt.peaks.min_sep_mV, "最小峰距", lo=0.0)
+        if "half_width_mV" in pk_raw:
+            o.peaks.half_width_mV = _fnum(pk_raw["half_width_mV"], d_opt.peaks.half_width_mV, "峰半宽", lo=0.1)
+        if "min_rel_height" in pk_raw:
+            o.peaks.min_rel_height = _fnum(pk_raw["min_rel_height"], d_opt.peaks.min_rel_height, "峰高下限比例", lo=0.0, hi=1.0)
+
+        g_raw = opt_raw.get("gitt") if isinstance(opt_raw.get("gitt"), dict) else {}
+        dg = d_opt.gitt
+        if "max_pulse_h" in g_raw:
+            o.gitt.max_pulse_h = _fnum(g_raw["max_pulse_h"], dg.max_pulse_h, "GITT 脉冲最长时长", lo=0.001, hi=1000.0)
+        if "min_run" in g_raw:
+            o.gitt.min_run = _inum(g_raw["min_run"], dg.min_run, "GITT 最少连续脉冲数", lo=1)
+        if "dEt_method" in g_raw:
+            dm = g_raw["dEt_method"]
+            if dm in ("endpoints", "sqrt"):
+                o.gitt.dEt_method = dm
+            else:
+                notes.append("充放电：GITT ΔEt 取法无效，已用默认")
+        if "fit_lo" in g_raw:
+            o.gitt.fit_lo = _fnum(g_raw["fit_lo"], dg.fit_lo, "GITT 拟合窗口下限", lo=0.0, hi=0.95)
+        if "fit_hi" in g_raw:
+            o.gitt.fit_hi = _fnum(g_raw["fit_hi"], dg.fit_hi, "GITT 拟合窗口上限", lo=0.05, hi=1.0)
+        if o.gitt.fit_hi <= o.gitt.fit_lo:
+            o.gitt.fit_hi = min(1.0, o.gitt.fit_lo + 0.05)
+            notes.append("充放电：GITT 拟合窗口上下限无效，已调整")
+        if "length_mode" in g_raw:
+            lm = g_raw["length_mode"]
+            if lm in ("electrode", "particle", "direct"):
+                o.gitt.length_mode = lm
+            else:
+                notes.append("充放电：GITT 扩散长度模式无效，已用默认")
+        for attr, label in (("density_g_cm3", "密度 ρ"), ("molar_mass_g_mol", "摩尔质量 M"),
+                            ("molar_volume_cm3_mol", "摩尔体积 V_M"), ("radius_um", "颗粒半径 r"),
+                            ("length_cm", "扩散长度 L")):
+            if attr in g_raw:
+                v = _fnum(g_raw[attr], None, f"GITT {label}", lo=0.0, allow_none=True)
+                setattr(o.gitt, attr, v if (v is not None and v > 0) else None)
+        if "kinds" in g_raw:
+            kd = g_raw["kinds"]
+            if isinstance(kd, list) and kd and all(x in ("discharge", "charge") for x in kd):
+                o.gitt.kinds = tuple(kd)
+            else:
+                notes.append("充放电：GITT 方向无效，已用默认")
+        if "cycles" in g_raw:
+            cy = g_raw["cycles"]
+            if cy is None:
+                o.gitt.cycles = None
+            elif isinstance(cy, list) and all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in cy):
+                o.gitt.cycles = tuple(cy)
+            else:
+                notes.append("充放电：GITT 圈号无效，已用默认")
+
+        self.opts = o
+
+        # 同步到控件（不触发保存 QSettings）
+        v_raw = state.get("view_ui") if isinstance(state.get("view_ui"), dict) else {}
+        self._syncing = True
+        try:
+            self._opts_to_ui()
+            for key, label, chk in (
+                ("show_discharge", "显示放电容量", self.chk_dchg),
+                ("show_charge", "显示充电容量", self.chk_chg),
+                ("show_ce", "显示库仑效率", self.chk_ce),
+                ("overlay_curves", "充放电曲线叠加", self.chk_overlay_curves),
+                ("overlay_dqdv", "dQ/dV 叠加", self.chk_overlay_dqdv),
+                ("origin", "导出 Origin 脚本", self.chk_origin),
+            ):
+                if key in v_raw:
+                    chk.setChecked(_bval(v_raw[key], chk.isChecked(), label))
+            if "vlim_lo" in v_raw:
+                if isinstance(v_raw["vlim_lo"], str):
+                    self.ed_vlo.setText(v_raw["vlim_lo"])
+                else:
+                    notes.append("充放电：dQ/dV 横轴下限无效，已清空")
+            if "vlim_hi" in v_raw:
+                if isinstance(v_raw["vlim_hi"], str):
+                    self.ed_vhi.setText(v_raw["vlim_hi"])
+                else:
+                    notes.append("充放电：dQ/dV 横轴上限无效，已清空")
+            if "peak_view" in v_raw:
+                pv = _inum(v_raw["peak_view"], 0, "峰位视图", lo=0, hi=1)
+                self.cb_peak_view.setCurrentIndex(pv)
+            if "gitt_x" in v_raw:
+                idx = self.cb_gx.findData(v_raw["gitt_x"])
+                if idx >= 0:
+                    self.cb_gx.setCurrentIndex(idx)
+                else:
+                    notes.append("充放电：GITT 横轴选项无效，已用默认")
+        finally:
+            self._syncing = False
+
+        # 解析文件列表和每个文件的 CellSettings
+        raw_files = state.get("files") if isinstance(state.get("files"), list) else []
+        raw_cur = state.get("current", 0)
+        if isinstance(raw_cur, bool) or not isinstance(raw_cur, int):
+            raw_cur = 0
+        files_to_load: list[Path] = []
+        by_key: dict[str, tuple[bool, CellSettings]] = {}
+        mapped_cur = -1
+        for orig_i, item in enumerate(raw_files):
+            if not isinstance(item, dict):
+                continue
+            fid = item.get("file")
+            s_raw = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+            hint_name = s_raw.get("name") if isinstance(s_raw.get("name"), str) else ""
+            if not (isinstance(fid, str) and fid in paths):
+                notes.append(f"充放电：找不到数据文件“{hint_name or fid}”，已跳过")
+                continue
+            fpath = Path(paths[fid])
+            k = _key(fpath)
+            if k in by_key:
+                continue
+            checked = _bval(item.get("checked", True), True, f"{hint_name or fpath.name} 勾选")
+            mass_g = _fnum(s_raw.get("mass_g"), None, f"{hint_name or fpath.name} 质量", lo=0.0, allow_none=True)
+            if mass_g is not None and mass_g <= 0:
+                mass_g = None
+            area_cm2 = _fnum(s_raw.get("area_cm2"), None, f"{hint_name or fpath.name} 面积", lo=0.0, allow_none=True)
+            if area_cm2 is not None and area_cm2 <= 0:
+                area_cm2 = None
+            nominal = _fnum(s_raw.get("nominal_mAh_g"), None, f"{hint_name or fpath.name} 标称比容量", lo=0.0, allow_none=True)
+            if nominal is not None and nominal <= 0:
+                nominal = None
+            ce_mode = s_raw.get("ce_mode", "auto")
+            if ce_mode not in ("auto", "discharge_first", "charge_first"):
+                notes.append(f"充放电：{hint_name or fpath.name} 库仑效率方向无效，已用默认")
+                ce_mode = "auto"
+            ret_ref = _inum(s_raw.get("retention_ref", 1), 1, f"{hint_name or fpath.name} 参考圈", lo=1)
+            rmap_raw = s_raw.get("rate_label_map")
+            rate_map = {}
+            if isinstance(rmap_raw, dict):
+                rate_map = {str(rk): str(rv) for rk, rv in rmap_raw.items() if isinstance(rv, str)}
+            elif rmap_raw is not None:
+                notes.append(f"充放电：{hint_name or fpath.name} 倍率标注无效，已用默认")
+            pw_raw = s_raw.get("peak_windows")
+            peak_windows = None
+            if isinstance(pw_raw, list):
+                peak_windows = []
+                for pw in pw_raw:
+                    if not isinstance(pw, dict):
+                        continue
+                    pk_kind = pw.get("kind")
+                    if pk_kind not in ("charge", "discharge"):
+                        notes.append(f"充放电：{hint_name or fpath.name} 存在无效的峰窗口，已跳过")
+                        continue
+                    try:
+                        lo_v = float(pw["lo"])
+                        hi_v = float(pw["hi"])
+                        ref_v = float(pw.get("ref_v", (lo_v + hi_v) / 2))
+                        ref_h = float(pw.get("ref_h", 0.0))
+                        min_h = float(pw.get("min_h", 0.0))
+                        if not all(math.isfinite(x) for x in (lo_v, hi_v, ref_v, ref_h, min_h)):
+                            raise ValueError
+                    except (KeyError, TypeError, ValueError):
+                        notes.append(f"充放电：{hint_name or fpath.name} 存在无效的峰窗口，已跳过")
+                        continue
+                    lo_v, hi_v = min(lo_v, hi_v), max(lo_v, hi_v)
+                    peak_windows.append(PeakWindow(pk_kind, lo_v, hi_v, ref_v, ref_h, min_h))
+            elif pw_raw is not None:
+                notes.append(f"充放电：{hint_name or fpath.name} 峰窗口设置无效，已用自动找峰")
+
+            color = s_raw.get("color") or ""
+            if not (isinstance(color, str) and (not color or re.fullmatch(r"#[0-9A-Fa-f]{6}", color))):
+                notes.append(f"充放电：{hint_name or fpath.name} 颜色无效，已自动给一个")
+                color = ""
+
+            cs = CellSettings(
+                name=hint_name,
+                mass_g=mass_g,
+                area_cm2=area_cm2,
+                ce_mode=ce_mode,
+                nominal_mAh_g=nominal,
+                retention_ref=ret_ref,
+                rate_label_map=rate_map,
+                peak_windows=peak_windows,
+                color=color,
+            )
+            if orig_i == raw_cur:
+                mapped_cur = len(files_to_load)
+            files_to_load.append(fpath)
+            by_key[k] = (checked, cs)
+
+        if files_to_load:
+            if mapped_cur < 0:
+                mapped_cur = 0
+            self._pending_project_load = {"by_key": by_key, "current": mapped_cur}
+
+            def job(log, progress, should_stop):
+                cells, errors = [], []
+                for k_i, f in enumerate(files_to_load):
+                    if should_stop():
+                        break
+                    try:
+                        c = load_cell(f)
+                        cells.append((_key(f), c))
+                        log(f"已读取 {f.name}：{len(c)} 个数据点，{c.n_cycles} 圈")
+                    except Exception as e:
+                        errors.append(f"{f.name}：{e}")
+                        log(f"读取失败 {f.name}：{e}")
+                    progress(k_i + 1, len(files_to_load))
+                return cells, errors
+
+            self._start(job, self._on_loaded, "load", f"正在读取 {len(files_to_load)} 个文件…")
+        else:
+            self._refresh_files()
+            self._select(-1)
+            self.redraw()
+        return notes

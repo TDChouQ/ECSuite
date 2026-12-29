@@ -145,3 +145,28 @@ class KineticsCard(Card):
         self.worker.error.connect(self.failed.emit)
         self.worker.finished.connect(lambda: self._sync(False))
         self.worker.start()
+
+    # ---------- 工程保存 / 恢复
+    def project_state(self) -> dict:
+        return {"ranges": {k: ed.text().strip() for k, ed in self.ed_range.items()}}
+
+    def reset_project_state(self):
+        for ed in self.ed_range.values():
+            ed.clear()
+        self.ranges = {}
+        self.clear()
+
+    def load_project_state(self, state) -> list[str]:
+        notes: list[str] = []
+        self.reset_project_state()
+        if not isinstance(state, dict):
+            return notes
+        ranges = state.get("ranges")
+        if isinstance(ranges, dict):
+            for k, ed in self.ed_range.items():
+                val = ranges.get(k, "")
+                if isinstance(val, str):
+                    ed.setText(val)
+                elif val is not None:
+                    notes.append(f"CV 动力学：{cv_map.KINDS[k]}峰电位范围无效，已清空")
+        return notes

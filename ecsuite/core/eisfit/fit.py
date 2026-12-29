@@ -324,6 +324,21 @@ def _compute_derived(circuit: Circuit, params: dict[str, float]) -> dict[str, fl
     return derived
 
 
+def _name_derived_by_alias(circuit: Circuit, derived: dict[str, float], aliases: Mapping[str, str]) -> None:
+    """
+    给有别名的弧再加一份按含义命名的派生量：C_eff_sei / f_c_sei、C_eff_ct / f_c_ct、C_eff_HF……
+    编号的 C_eff1、f_c1 跟着电路里的位置走，单弧和双弧混在一张表里时同一列含义不同；按含义命名的不会。
+    """
+    for k, arc in enumerate(circuit.arcs, start=1):
+        alias = aliases.get(arc.resistor.param_names[0], "")
+        suffix = alias[1:].lstrip("_") if alias.startswith("R") else ""
+        if not suffix:
+            continue
+        for q in ("C_eff", "f_c"):
+            if f"{q}{k}" in derived:
+                derived[f"{q}_{suffix}"] = derived[f"{q}{k}"]
+
+
 def _aliases_for_circuit(circuit: Circuit, template_key: str) -> dict[str, str]:
     """沿用 export.py 的做法，取得电路模板的电阻别名映射。"""
     if template_key and template_key in TEMPLATES:
@@ -1033,6 +1048,11 @@ def fit_spectrum(
             arc_split = detect_arcs(spec_for_guess, n_arcs=len(circ.arcs))
 
     if n_used < 2 or (n_free > 0 and n_obs <= n_free):
+        n_pos = int(np.sum(spectrum.z.imag > 0))
+        sign_hint = ""
+        if excl_ind and n_pos > 0.5 * spectrum.z.size:      # 大多数点因 Z″ > 0 被当成感抗点排除
+            sign_hint = (f"{spectrum.z.size} 个点里有 {n_pos} 个 Z″ > 0，被当成感抗点排除了；"
+                         "可能是虚部符号反了，请检查“虚部符号”设置。")
         return _make_failed_result(
             spectrum,
             circ,
@@ -1041,7 +1061,7 @@ def fit_spectrum(
             fixed_map,
             weighting,
             arc_split,
-            f"有效数据点数量不足（可用 {n_used} 点、自由参数 {n_free} 个），无法拟合。",
+            f"有效数据点数量不足（可用 {n_used} 点、自由参数 {n_free} 个），无法拟合。" + sign_hint,
             f_range=f_range_used,
             exclude_inductive=excl_ind,
         )
@@ -1281,11 +1301,18 @@ def fit_spectrum(
     )
 
 
+# 单弧 R(Q(RWo)) 的参数在双弧 R(QR)(Q(RWo)) 里对应哪个（都是电荷转移那个弧）
+_SINGLE_TO_DOUBLE = {"R2": "R3", "CPE1-T": "CPE2-T", "CPE1-P": "CPE2-P"}
+
+
 def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, splits, warm_start) -> FitResult:
     """
     自动识别：单弧 R(Q(RWo)) 与双弧 R(QR)(Q(RWo)) 都拟合一遍，按 AICc 选。
     只看峰的个数会把重叠的两个弧（如石墨负极的 SEI + 电荷转移）当成一个，所以用拟合结果来判断。
-    给了手动分界时按分界的个数直接定单弧 / 双弧。
+    手动分界点只影响初值：1 个分界点既可能是“弧 | 扩散尾”，也可能是“弧 | 弧”，两个电路照样都拟合；
+    2 个以上只可能是双弧。
+    固定参数和初值按单弧电路的名字理解（R2 = Rct），用到双弧电路时换成同一含义的参数（R3）；
+    含有只有双弧才有的名字（R3、CPE2-…）时，按双弧的名字理解，只拟合双弧。
     """
     n_manual = None
     if isinstance(splits, ArcSplit):
@@ -1294,7 +1321,15 @@ def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, s
         n_manual = len(list(splits))
     keys = AUTO_CANDIDATES
     if n_manual is not None:
-        keys = (AUTO_CANDIDATES[0] if n_manual <= 1 else AUTO_CANDIDATES[1],)
+        keys = AUTO_CANDIDATES if n_manual <= 1 else (AUTO_CANDIDATES[1],)
+
+    single_names = parse_cdc(TEMPLATES[AUTO_CANDIDATES[0]].cdc).param_names
+
+    def for_key(mapping, key):
+        """单弧电路的参数名 → 双弧电路里同一含义的参数名。"""
+        if not isinstance(mapping, Mapping) or key != AUTO_CANDIDATES[1] or not all(k in single_names for k in mapping):
+            return mapping
+        return {_SINGLE_TO_DOUBLE.get(k, k): v for k, v in mapping.items()}
 
     def usable(mapping, circ_names):
         return mapping if mapping and all(k in circ_names for k in mapping) else None
@@ -1307,10 +1342,10 @@ def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, s
             ws = None
         elif ws is not None and not isinstance(ws, FitResult):
             ws = usable(ws, names) if isinstance(ws, Mapping) else None
-        fx = usable(dict(fixed), names) if fixed else None
+        fx = usable(dict(for_key(fixed, key)), names) if fixed else None
         if fixed and fx is None and len(keys) > 1:
             continue                           # 固定参数只适用于其中一个电路
-        it = usable(dict(init), names) if isinstance(init, Mapping) else None
+        it = usable(dict(for_key(init, key)), names) if isinstance(init, Mapping) else None
         fits[key] = fit_spectrum(spectrum, key, init=it, fixed=fx, weighting=weighting, f_range=f_range,
                                  exclude_inductive=exclude_inductive, splits=splits, warm_start=ws)
     if not fits:
@@ -1341,6 +1376,12 @@ def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, s
                 "单弧、双弧难以区分，这里的 Rct 可能包含了另一个弧的电阻。"
             )
 
+    if chosen is double and fixed:
+        moved = [f"{k}（现为 {v}）" for k, v in _SINGLE_TO_DOUBLE.items()
+                 if k in fixed and v in for_key(fixed, AUTO_CANDIDATES[1]) and v not in fixed]
+        if moved:
+            auto_notes.append("固定的参数按单弧电路的含义对应到双弧电路：" + "、".join(moved) + "。")
+
     if chosen.diffusion_unresolved and chosen.template_key in AUTO_W_FALLBACK:
         w_key = AUTO_W_FALLBACK[chosen.template_key]
         w_names = parse_cdc(TEMPLATES[w_key].cdc).param_names
@@ -1350,8 +1391,10 @@ def _fit_auto(spectrum, *, init, fixed, weighting, f_range, exclude_inductive, s
         elif ws_w is not None and not isinstance(ws_w, FitResult):
             ws_w = usable(ws_w, w_names) if isinstance(ws_w, Mapping) else None
         # 换了扩散元件后参数名不全相同：新电路里有的照样固定 / 作初值，没有的丢掉
-        fx_w = ({k: v for k, v in dict(fixed).items() if k in w_names} or None) if fixed else None
-        it_w = ({k: v for k, v in dict(init).items() if k in w_names} or None) if isinstance(init, Mapping) else None
+        ck = chosen.template_key
+        fx_w = ({k: v for k, v in dict(for_key(fixed, ck)).items() if k in w_names} or None) if fixed else None
+        it_w = (({k: v for k, v in dict(for_key(init, ck)).items() if k in w_names} or None)
+                if isinstance(init, Mapping) else None)
         res_w = fit_spectrum(
             spectrum,
             w_key,
@@ -1418,6 +1461,7 @@ def _assemble_result(
 
     derived = _compute_derived(circuit, params_dict)
     aliases = _resolve_aliases_by_frequency(circuit, template_key, params_dict)
+    _name_derived_by_alias(circuit, derived, aliases)
 
     # 诊断与状态判定（Spec 3）。分两级：
     #   warnings —— 会让状态变成“警告”：主要电阻（各 R 元件）误差 > 30%、正值参数碰到上下限（参数退化）、
