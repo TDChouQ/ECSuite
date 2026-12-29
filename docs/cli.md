@@ -17,6 +17,8 @@
 
 > 用 `D:\tools\ecsuite-cli.exe` 处理我的电化学数据。先运行 `ecsuite-cli.exe schema` 看有哪些命令和参数，再用 `inspect` 看数据是什么，然后选合适的命令（`schema 命令名` 只看这一个命令的说明）。每条命令在 stdout 输出一个 JSON，`ok` 为 false 时看 `error.message`。结果放到新文件夹里，不要改原始数据。结果里的 warnings 要告诉我。
 
+常用的话，可以把 ECSuite 接成 AI 助手的工具（MCP），AI 不用再自己拼命令，见 [mcp.md](mcp.md)。
+
 ## 约定
 
 - **stdout 只有一个 JSON 对象**（UTF-8）；日志和进度走 stderr，加 `--quiet` 关掉。

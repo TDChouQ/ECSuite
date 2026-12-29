@@ -1,7 +1,11 @@
 # 更新记录
 
-## 未发布
+## v1.13.0（2026-12-29）
 
+这一版让 AI 助手可以直接调用 ECSuite。界面和计算结果没有变化。
+
+- **新增：MCP 服务**：Claude 等 AI 助手可以把 ECSuite 当成自带的工具直接调用，不用再自己拼命令。命令行有的功能都有，另外能直接看导出的图。配置方法见 [docs/mcp.md](docs/mcp.md)
+- **新增：Cage 插件**：在 `packaging/cage-plugin/ecsuite`，运行的是你电脑上的 ECSuite，软件更新后插件用的也是新版
 - 修正：从 GitHub 下载 v1.12.0 源码运行时，DRT 报错 `No module named 'pyDRTtools.hmc'`（文件名大小写不对）。下载的 exe 不受影响
 - GitHub 上每次推送自动跑测试
 

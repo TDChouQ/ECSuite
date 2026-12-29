@@ -111,6 +111,8 @@ python -m ecsuite schema
 python -m ecsuite inspect 数据文件
 ```
 
+也可以作为 MCP 服务接到 Claude 等 AI 助手里（`ecsuite-cli.exe mcp`），见 [docs/mcp.md](docs/mcp.md)。
+
 
 ## 测试
 
@@ -129,6 +131,8 @@ python -m pytest tests
 |---|---|
 | `main.py` | 程序入口（界面） |
 | `ecsuite/cli.py`、`cli_main.py` | 命令行接口，只调用 `ecsuite/core/`，不导入界面 |
+| `ecsuite/mcp_server.py` | MCP 服务，工具由命令行的参数自动生成 |
+| `packaging/` | Cage 插件和让它与软件保持一致的脚本 |
 | `ecsuite/core/` | 计算核心，不依赖界面：`readers.py`、`chi_io.py`、`cv.py`、`diffusion.py`、`eis_split.py`、`drt_core.py`、`drt_options.py`、`drt_files.py`、`pipeline.py`、`origin_export.py`、`eis_check.py`（KK 检验）、`drt_peaks.py`（DRT 峰）、`eis_crosscheck.py`（和拟合对照）、`arrhenius.py`（活化能）、`methods/`（方法生成）、`eisfit/`（等效电路拟合）、`cycler/`（蓝电 / 新威读取与充放电分析） |
 | `ecsuite/resources/` | 东华最小 XML 方法模板 |
 | `ecsuite/ui/` | 界面：`main_window.py`、`theme.py`（浅色 / 深色）、`widgets.py`、`workers.py`、`pages/` |

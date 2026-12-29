@@ -810,7 +810,7 @@ Origin 脚本的用法和 DRT 的一样（见[用 Origin 打开 DRT 结果](#用
 
 ## 命令行接口（给 AI 助手和脚本用）
 
-想让 AI 助手直接处理数据，或者写脚本批量跑，用命令行版 `ecsuite-cli.exe`（和 `ECSuite.exe` 一起放在 Releases 里，不需要 Python）。主要功能都能用，结果以 JSON 输出，计算和界面完全一样。先运行 `ecsuite-cli.exe schema` 看有哪些命令；写给 AI 的提示词、完整说明和例子见 [命令行接口说明](cli.md)。
+想让 AI 助手直接处理数据，或者写脚本批量跑，用命令行版 `ecsuite-cli.exe`（和 `ECSuite.exe` 一起放在 Releases 里，不需要 Python）。主要功能都能用，结果以 JSON 输出，计算和界面完全一样。先运行 `ecsuite-cli.exe schema` 看有哪些命令；写给 AI 的提示词、完整说明和例子见 [命令行接口说明](cli.md)。经常让 AI 处理数据的话，可以把它配置成 MCP 服务，ECSuite 的功能会直接出现在 AI 的工具列表里，方法见 [接到 AI 助手里](mcp.md)。
 
 ## 托盘图标
 

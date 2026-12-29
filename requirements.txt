@@ -7,3 +7,4 @@ threadpoolctl
 PyQt5
 click
 NewareNDA
+mcp>=2.4

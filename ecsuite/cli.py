@@ -2059,6 +2059,7 @@ def _build_parser() -> tuple[_JsonArgumentParser, dict[str, argparse.ArgumentPar
     parser = _JsonArgumentParser(
         prog="ecsuite",
         description="ECSuite 电化学与电池数据处理命令行工具（stdout 输出 JSON）",
+        epilog="MCP 服务：运行 `ecsuite mcp` 启动 stdio MCP 服务（见 docs/mcp.md）。",
         parents=[common],
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
@@ -2234,6 +2235,26 @@ _HANDLERS = {
 
 def main(argv: Optional[list[str]] = None) -> int:
     _reconfigure_stdio()
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    if raw_argv in (["mcp", "-h"], ["mcp", "--help"]):
+        sys.stdout.write(
+            "用法：ecsuite mcp\n"
+            "启动 stdio MCP 服务，把 ECSuite 命令行命令暴露为 MCP 工具。\n"
+            "说明见 docs/mcp.md。需要安装 mcp>=2.4。\n"
+        )
+        sys.stdout.flush()
+        return 0
+    if raw_argv == ["mcp"]:
+        try:
+            from . import mcp_server
+        except ModuleNotFoundError as exc:
+            if exc.name and (exc.name == "mcp" or exc.name.startswith("mcp.")):
+                sys.stderr.write("未安装 mcp 包，请运行：pip install \"mcp>=2.4\"\n")
+                sys.stderr.flush()
+                return 1
+            raise
+        return mcp_server.main()
+
     os.environ["MPLBACKEND"] = "Agg"
 
     orig_stdout = sys.stdout

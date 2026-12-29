@@ -1,0 +1,1113 @@
+[
+  {
+    "name": "ecsuite_schema",
+    "description": "ECSuite：输出机器可读的命令与参数结构说明。查某个工具的全部参数：DRT / GITT / 测试方法的 set 字段、EIS 电路模板。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "command_name": {
+          "type": "string",
+          "description": "可选：只输出指定命令的说明",
+          "enum": [
+            "ecsuite_schema",
+            "ecsuite_inspect",
+            "ecsuite_cv",
+            "ecsuite_cv_map",
+            "ecsuite_cv_kinetics",
+            "ecsuite_diffusion",
+            "ecsuite_eis_split",
+            "ecsuite_eis_drt",
+            "ecsuite_drt",
+            "ecsuite_kk",
+            "ecsuite_fit",
+            "ecsuite_arrhenius",
+            "ecsuite_cycler",
+            "ecsuite_method"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_inspect",
+    "description": "ECSuite：只读检查输入文件或文件夹的类型与基本信息。处理数据前先用它看文件是什么数据、能做什么。东华、辰华的 CV / EIS，蓝电 .cex，新威 .ndax / .nda。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "要检查的文件或文件夹路径"
+        },
+        "initial": {
+          "type": "integer",
+          "default": 2,
+          "description": "原位 EIS 的初始段数（默认 2）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_cv",
+    "description": "ECSuite：CV 分段并导出 ZIP 与极值表。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "CV 文件（多文件合并仅支持辰华）"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹"
+        },
+        "no_figures": {
+          "type": "boolean",
+          "default": false,
+          "description": "不生成各段 CV 图"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths",
+        "output"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_cv_map",
+    "description": "ECSuite：不同扫速 CV：每个扫速选一圈，导出热图（PNG、Excel、Origin 脚本）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "一个东华 CV 文件，或一个 / 多个辰华 CV 文件"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹（--list 时不需要）"
+        },
+        "list": {
+          "type": "boolean",
+          "default": false,
+          "description": "只返回各圈信息，不写文件"
+        },
+        "rates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          },
+          "description": "扫速列表（mV/s，按测量顺序）；东华必填，辰华从文件读取"
+        },
+        "counts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "description": "每个扫速的圈数：一个数，或和 --rates 一样多（默认 3）"
+        },
+        "pick": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "enum": [
+                "last",
+                "first"
+              ]
+            }
+          ],
+          "default": "last",
+          "description": "每个扫速选哪一圈：last（默认）/ first / 第几圈"
+        },
+        "segs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "description": "直接指定 Segment 编号（给了就不看 --pick）"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_cv_kinetics",
+    "description": "ECSuite：不同扫速 CV：峰电流扣基线、b 值、电容贡献（至少 3 个扫速）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "一个东华 CV 文件，或一个 / 多个辰华 CV 文件"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹（不给时只返回结果，不写文件）"
+        },
+        "ox_range": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          },
+          "description": "氧化峰所在的电位范围（V），默认自动"
+        },
+        "red_range": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          },
+          "description": "还原峰所在的电位范围（V），默认自动"
+        },
+        "rates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          },
+          "description": "扫速列表（mV/s，按测量顺序）；东华必填，辰华从文件读取"
+        },
+        "counts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "description": "每个扫速的圈数：一个数，或和 --rates 一样多（默认 3）"
+        },
+        "pick": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "enum": [
+                "last",
+                "first"
+              ]
+            }
+          ],
+          "default": "last",
+          "description": "每个扫速选哪一圈：last（默认）/ first / 第几圈"
+        },
+        "segs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "description": "直接指定 Segment 编号（给了就不看 --pick）"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_diffusion",
+    "description": "ECSuite：由 CV 极值表计算 Randles-Ševčík 扩散系数。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "extrema": {
+          "type": "string",
+          "description": "segment_extrema.xlsx 路径"
+        },
+        "v": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          },
+          "description": "扫速列表（V/s）"
+        },
+        "seg": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "description": "对应的 Segment 序号列表"
+        },
+        "n": {
+          "type": "number",
+          "description": "电子转移数 n"
+        },
+        "area": {
+          "type": "number",
+          "description": "电极面积 A（cm²）"
+        },
+        "conc": {
+          "type": "number",
+          "description": "活性物质浓度 C（mol/cm³）"
+        },
+        "output": {
+          "type": "string",
+          "description": "可选：保存拟合图 PNG 的输出文件夹"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "extrema",
+        "v",
+        "seg",
+        "n",
+        "area",
+        "conc"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_eis_split",
+    "description": "ECSuite：原位 EIS 分段并导出分段 ZIP 与 DRT 输入文件夹。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "input": {
+          "type": "string",
+          "description": "东华数据文件或辰华 EIS 文件夹（与 --part 互斥）"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹"
+        },
+        "initial": {
+          "type": "integer",
+          "default": 2,
+          "description": "初始段数（默认 2）"
+        },
+        "zim_sign": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "keep",
+            "flip"
+          ],
+          "default": "auto",
+          "description": "虚部符号处理"
+        },
+        "fmin": {
+          "type": "number",
+          "description": "送进 DRT 的最低频率（Hz）"
+        },
+        "part": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "数据文件或文件夹绝对路径"
+              },
+              "initial": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "初始段数"
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "charge",
+                  "discharge",
+                  "initial"
+                ],
+                "description": "测量方向"
+              }
+            },
+            "required": [
+              "path",
+              "initial",
+              "direction"
+            ],
+            "additionalProperties": false
+          },
+          "description": "分次测量合并（按测量先后重复指定；DIRECTION 为 auto/charge/discharge/initial）"
+        },
+        "only_three": {
+          "type": "boolean",
+          "default": false,
+          "description": "分段 ZIP 内只保留三列数据"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "output"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_eis_drt",
+    "description": "ECSuite：原位 EIS 分段并一键执行 DRT。原位 EIS 一步做到 DRT。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "input": {
+          "type": "string",
+          "description": "东华数据文件或辰华 EIS 文件夹（与 --part 互斥）"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹"
+        },
+        "initial": {
+          "type": "integer",
+          "default": 2,
+          "description": "初始段数（默认 2）"
+        },
+        "zim_sign": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "keep",
+            "flip"
+          ],
+          "default": "auto",
+          "description": "虚部符号处理"
+        },
+        "fmin": {
+          "type": "number",
+          "description": "送进 DRT 的最低频率（Hz）"
+        },
+        "part": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "数据文件或文件夹绝对路径"
+              },
+              "initial": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "初始段数"
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "charge",
+                  "discharge",
+                  "initial"
+                ],
+                "description": "测量方向"
+              }
+            },
+            "required": [
+              "path",
+              "initial",
+              "direction"
+            ],
+            "additionalProperties": false
+          },
+          "description": "分次测量合并（按测量先后重复指定；DIRECTION 为 auto/charge/discharge/initial）"
+        },
+        "set": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "覆盖 DRTParams 字段（可重复）（JSON 对象，如 {\"rates\": [0.1, 0.5]}）"
+        },
+        "no_origin": {
+          "type": "boolean",
+          "default": false,
+          "description": "不输出 Origin 脚本"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "output"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_drt",
+    "description": "ECSuite：对 EIS 文件夹执行批量 DRT 分析。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "folder": {
+          "type": "string",
+          "description": "EIS 输入文件夹"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹"
+        },
+        "set": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "覆盖 DRTParams 字段（可重复）（JSON 对象，如 {\"rates\": [0.1, 0.5]}）"
+        },
+        "no_origin": {
+          "type": "boolean",
+          "default": false,
+          "description": "不输出 Origin 脚本"
+        },
+        "recursive": {
+          "type": "boolean",
+          "default": false,
+          "description": "递归处理子文件夹"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "folder",
+        "output"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_kk",
+    "description": "ECSuite：Kramers-Kronig 检验：检查阻抗数据自身是否一致（只标记，不删点）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "EIS 文件或文件夹"
+        },
+        "output": {
+          "type": "string",
+          "description": "可选：输出文件夹（Excel 和总览图写进其中的 <来源名>_KK）"
+        },
+        "limit": {
+          "type": "number",
+          "default": 2.0,
+          "description": "残差限值，百分数（默认 2，经验值）"
+        },
+        "zim_sign": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "keep",
+            "flip"
+          ],
+          "default": "auto",
+          "description": "虚部符号处理"
+        },
+        "initial": {
+          "type": "integer",
+          "default": 2,
+          "description": "东华原位 EIS 初始段数（默认 2）"
+        },
+        "select": {
+          "type": "string",
+          "description": "只处理指定序号，如 1-5,8"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_fit",
+    "description": "ECSuite：等效电路批量拟合。每条谱都要看 status 和 warnings；不给 output 时只返回结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "EIS 文件或文件夹"
+        },
+        "output": {
+          "type": "string",
+          "description": "可选：导出结果 ZIP 的输出文件夹"
+        },
+        "circuit": {
+          "type": "string",
+          "default": "auto",
+          "description": "auto / 模板 key / CDC 字符串"
+        },
+        "weighting": {
+          "type": "string",
+          "enum": [
+            "modulus",
+            "proportional",
+            "unit"
+          ],
+          "default": "modulus",
+          "description": "加权方式"
+        },
+        "fmin": {
+          "type": "number",
+          "description": "拟合最低频率（Hz）"
+        },
+        "fmax": {
+          "type": "number",
+          "description": "拟合最高频率（Hz）"
+        },
+        "exclude_inductive": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "yes",
+            "no"
+          ],
+          "default": "auto",
+          "description": "是否排除高频感抗点（Z'' > 0）"
+        },
+        "zim_sign": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "keep",
+            "flip"
+          ],
+          "default": "auto",
+          "description": "虚部符号处理"
+        },
+        "initial": {
+          "type": "integer",
+          "default": 2,
+          "description": "东华原位 EIS 初始段数（默认 2）"
+        },
+        "select": {
+          "type": "string",
+          "description": "只处理指定序号，如 1-5,8"
+        },
+        "check": {
+          "type": "boolean",
+          "default": false,
+          "description": "同时做 KK 检验，并把弧电阻和 DRT 峰面积对照"
+        },
+        "fix": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "固定参数（可重复）（JSON 对象，如 {\"R1\": 3.0}）"
+        },
+        "init": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "设置初值（可重复）（JSON 对象，如 {\"R1\": 3.0}）"
+        },
+        "no_origin": {
+          "type": "boolean",
+          "default": false,
+          "description": "不输出 Origin 脚本"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_arrhenius",
+    "description": "ECSuite：由不同温度下的电阻求表观活化能（至少 3 个温度）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "t": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          },
+          "description": "温度列表（°C）"
+        },
+        "r": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "和温度一一对应的电阻；多个电阻时重复 --r"
+        },
+        "names": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "各组电阻的名称，如 Rsei Rct"
+        },
+        "form": {
+          "type": "string",
+          "enum": [
+            "1/R",
+            "T/R"
+          ],
+          "default": "1/R",
+          "description": "ln(1/R) 或 ln(T/R) 对 1/T，默认 1/R"
+        },
+        "output": {
+          "type": "string",
+          "description": "可选：输出文件夹（活化能.xlsx 和 .png）"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "r"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_cycler",
+    "description": "ECSuite：蓝电/新威充放电数据分析。循环、倍率、dQ/dV、GITT；不给 output 时只返回结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "充放电文件（.cex/.ndax/.nda）"
+        },
+        "output": {
+          "type": "string",
+          "description": "可选：导出分析结果 ZIP 的输出文件夹"
+        },
+        "mass_mg": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          },
+          "description": "活性物质质量（mg，1 个或与文件一一对应）"
+        },
+        "area": {
+          "type": "number",
+          "description": "电极面积（cm²）"
+        },
+        "nominal": {
+          "type": "number",
+          "description": "标称比容量（mAh/g）"
+        },
+        "ce_mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "discharge_first",
+            "charge_first"
+          ],
+          "default": "auto",
+          "description": "库仑效率方向"
+        },
+        "retention_ref": {
+          "type": "integer",
+          "default": 1,
+          "description": "容量保持率参考圈（从 1 起）"
+        },
+        "cycles": {
+          "type": "string",
+          "default": "1,2,3",
+          "description": "充放电曲线与 dQ/dV 圈号，如 1,2,3"
+        },
+        "track_cycles": {
+          "type": "string",
+          "default": "",
+          "description": "热图与峰位追踪圈号（空为全部完整圈）"
+        },
+        "gitt": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "覆盖 GittSettings 字段（可重复）（JSON 对象，如 {\"rates\": [0.1, 0.5]}）"
+        },
+        "per_cycle": {
+          "type": "boolean",
+          "default": false,
+          "description": "在 JSON 中返回逐圈汇总表"
+        },
+        "no_origin": {
+          "type": "boolean",
+          "default": false,
+          "description": "不输出 Origin 脚本"
+        },
+        "paper": {
+          "type": "string",
+          "enum": [
+            "pdf",
+            "svg",
+            "pdf,svg"
+          ],
+          "description": "每张图再存一份论文图（8.5 / 17 cm 宽）：pdf、svg 或 pdf,svg；文件名带“_论文图”"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "paths"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_method",
+    "description": "ECSuite：生成仪器方法或测试程序。辰华、东华、新威、蓝电；首次使用要在仪器电脑上逐步核对。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "只有用户同意覆盖时才设为 true。"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "insitu",
+            "cv",
+            "battery"
+          ],
+          "description": "方法类别"
+        },
+        "output": {
+          "type": "string",
+          "description": "输出文件夹（--dry-run 时可省略）"
+        },
+        "instrument": {
+          "type": "string",
+          "enum": [
+            "chi",
+            "donghua",
+            "neware",
+            "land"
+          ],
+          "description": "目标仪器（insitu/cv: chi|donghua；battery: neware|land）"
+        },
+        "params": {
+          "type": "string",
+          "description": "JSON 参数文件路径"
+        },
+        "set": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "覆盖参数字段（可重复）（JSON 对象，如 {\"rates\": [0.1, 0.5]}）"
+        },
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "只校验与预览，不写文件"
+        },
+        "name": {
+          "type": "string",
+          "description": "指定输出文件名"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "instrument"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_show_figure",
+    "description": "ECSuite：读取本机 PNG 图片或 ZIP 中的 PNG 图片并返回图片内容（只读，不写文件）。若 path 指向 .zip 且未给 member，则返回 ZIP 内的 PNG 清单。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "已存在的 .png 或 .zip 文件绝对路径"
+        },
+        "member": {
+          "type": "string",
+          "description": "当 path 为 .zip 时指定其中的 PNG 成员名；省略则返回清单"
+        },
+        "max_width": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 2000,
+          "default": 1200,
+          "description": "最大宽度像素（默认 1200，范围 200～2000，按比例缩小）"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "ecsuite_job",
+    "description": "查询还没算完的 ECSuite 任务：最多等 45 秒，算完返回结果，没算完返回进度。cancel 为 true 时停止它。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "其他 ecsuite 工具返回的 job_id"
+        },
+        "cancel": {
+          "type": "boolean",
+          "default": false,
+          "description": "停止这个任务；已经写出的文件会留下"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  }
+]

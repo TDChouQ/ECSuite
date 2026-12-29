@@ -1,0 +1,38 @@
+{
+  "name": "ecsuite",
+  "displayName": "ECSuite",
+  "version": "1.13.0",
+  "description": "Processes electrochemical workstation and battery tester data with the ECSuite program on this computer: CV, in-situ EIS, DRT, impedance fitting, cycling, dQ/dV, GITT and test method files.",
+  "icon": "icon.svg",
+  "target": "local",
+  "platforms": [
+    "windows"
+  ],
+  "permissions": [
+    "files",
+    "commands"
+  ],
+  "categories": [
+    "productivity"
+  ],
+  "contributes": {
+    "mcpServers": [
+      {
+        "id": "main",
+        "command": [
+          "node",
+          "server.js"
+        ]
+      }
+    ],
+    "settings": [
+      {
+        "id": "folder",
+        "title": "ECSuite folder",
+        "type": "string",
+        "env": "ECSUITE_DIR",
+        "required": true
+      }
+    ]
+  }
+}

@@ -86,4 +86,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 | Pillow | MIT-CMU |
 | packaging | Apache-2.0 或 BSD-2-Clause |
 | tzdata | Apache-2.0 |
+| MCP Python SDK（mcp、mcp_types） | MIT（只在 `ecsuite-cli.exe` 里，下面几行同） |
+| anyio、pydantic、pydantic_core、jsonschema、jsonschema-specifications、referencing、rpds-py、attrs、annotated-types、typing-inspection、h11、PyJWT、truststore | MIT |
+| httpx2、httpcore2、starlette、uvicorn、sse-starlette、idna、pycparser | BSD 类 |
+| cffi | MIT-0 |
+| typing_extensions、pywin32 | PSF License |
+| cryptography | Apache-2.0 或 BSD-3-Clause |
+| python-multipart、opentelemetry-api | Apache-2.0 |
 | PyInstaller 启动程序 | GPL-2.0，带允许打包任意程序的例外 |
